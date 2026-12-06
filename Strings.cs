@@ -528,5 +528,86 @@ internal static partial class Loc
         ["Scheduled audio restart"] = new[] { "Redémarrage audio programmé", "Reinicio de audio programado", "Geplanter Audio-Neustart", "Плановый перезапуск звука" },
         ["Audio restart failed: {0}"] = new[] { "Le redémarrage audio a échoué : {0}", "Falló el reinicio del audio: {0}", "Audio-Neustart fehlgeschlagen: {0}", "Не удалось перезапустить звук: {0}" },
         ["{0} stopped: {1}"] = new[] { "{0} arrêté : {1}", "{0} detenido: {1}", "{0} gestoppt: {1}", "{0} остановлен: {1}" },
+
+        // ---- frame generation ----
+        ["Frame generation"] = new[] { "Génération d'images", "Generación de fotogramas", "Bildgenerierung", "Генерация кадров" },
+        ["Adds frames between the real ones for smoother motion, in the preview, recordings and instant replay. Turning it on or off starts a new recording file and clears the replay buffer."] = new[] {
+            "Ajoute des images entre les vraies pour un mouvement plus fluide, dans l'aperçu, les enregistrements et l'Instant Replay. L'activer ou la couper démarre un nouveau fichier d'enregistrement et vide la mémoire du replay.",
+            "Añade fotogramas entre los reales para un movimiento más fluido, en la vista previa, las grabaciones y la repetición instantánea. Activarla o desactivarla inicia un nuevo archivo de grabación y vacía el búfer de repetición.",
+            "Fügt Bilder zwischen den echten ein, für flüssigere Bewegung in Vorschau, Aufnahmen und Sofortwiederholung. Ein- oder Ausschalten beginnt eine neue Aufnahmedatei und leert den Wiederholungspuffer.",
+            "Добавляет кадры между настоящими для более плавного движения в предпросмотре, записях и мгновенном повторе. Включение или выключение начинает новый файл записи и очищает буфер повтора." },
+        ["The preview's graphics card is not running."] = new[] { "La carte graphique de l'aperçu ne tourne pas.", "La tarjeta gráfica de la vista previa no está en marcha.", "Die Grafikkarte der Vorschau läuft nicht.", "Видеокарта предпросмотра не запущена." },
+        ["AMD's FSR library is missing from the FrameGen folder. Reinstall Ripsaw Studio."] = new[] {
+            "La bibliothèque FSR d'AMD manque dans le dossier FrameGen. Réinstalle Ripsaw Studio.",
+            "Falta la biblioteca FSR de AMD en la carpeta FrameGen. Reinstala Ripsaw Studio.",
+            "Die FSR-Bibliothek von AMD fehlt im Ordner FrameGen. Installiere Ripsaw Studio neu.",
+            "В папке FrameGen нет библиотеки AMD FSR. Переустановите Ripsaw Studio." },
+        ["Disabled"] = new[] { "Désactivée", "Desactivada", "Aus", "Выключена" },
+        ["Ripsaw's own frame generation: runs on any graphics card, with the least delay."] = new[] {
+            "La génération d'images de Ripsaw : fonctionne sur toutes les cartes graphiques, avec le moins de délai.",
+            "La generación de fotogramas de Ripsaw: funciona con cualquier tarjeta gráfica, con el menor retraso.",
+            "Ripsaws eigene Bildgenerierung: läuft auf jeder Grafikkarte, mit der geringsten Verzögerung.",
+            "Собственная генерация кадров Ripsaw: работает на любой видеокарте, с наименьшей задержкой." },
+        ["NVIDIA's video frame generation, for RTX 40 and 50 graphics cards."] = new[] {
+            "La génération d'images vidéo de NVIDIA, pour les cartes graphiques RTX 40 et 50.",
+            "La generación de fotogramas de vídeo de NVIDIA, para tarjetas gráficas RTX 40 y 50.",
+            "NVIDIAs Bildgenerierung für Videos, für Grafikkarten der Serien RTX 40 und 50.",
+            "Генерация кадров для видео от NVIDIA, для видеокарт RTX 40 и 50." },
+        ["AMD FidelityFX frame generation: runs on any graphics card, 2X only."] = new[] {
+            "La génération d'images AMD FidelityFX : fonctionne sur toutes les cartes graphiques, en 2X uniquement.",
+            "La generación de fotogramas AMD FidelityFX: funciona con cualquier tarjeta gráfica, solo en 2X.",
+            "Bildgenerierung mit AMD FidelityFX: läuft auf jeder Grafikkarte, nur 2X.",
+            "Генерация кадров AMD FidelityFX: работает на любой видеокарте, только 2X." },
+        ["Smoother motion for 30 and 60 FPS games. Unsure? Pick RSFG: it runs on every graphics card."] = new[] {
+            "Des mouvements plus fluides pour les jeux à 30 et 60 FPS. Dans le doute, choisis RSFG : il fonctionne sur toutes les cartes graphiques.",
+            "Movimiento más fluido para juegos a 30 y 60 FPS. ¿Dudas? Elige RSFG: funciona con cualquier tarjeta gráfica.",
+            "Flüssigere Bewegungen für Spiele mit 30 und 60 FPS. Unsicher? Nimm RSFG: es läuft auf jeder Grafikkarte.",
+            "Более плавное движение для игр с 30 и 60 FPS. Не уверены? Выберите RSFG: он работает на любой видеокарте." },
+        ["Playing a 30 FPS game (GTA VI, Switch games)? Pick a 30 Hz/FPS format in Capture > Source for the best result."] = new[] {
+            "Tu joues à un jeu en 30 FPS (GTA VI, jeux Switch) ? Choisis un format en 30 Hz/FPS dans Capture > Source pour un meilleur résultat.",
+            "¿Juegas a un juego a 30 FPS (GTA VI, juegos de Switch)? Elige un formato de 30 Hz/FPS en Captura > Fuente para un mejor resultado.",
+            "Spielst du ein Spiel mit 30 FPS (GTA VI, Switch-Spiele)? Wähle unter Erfassung > Quelle ein Format mit 30 Hz/FPS für das beste Ergebnis.",
+            "Играете в игру с 30 FPS (GTA VI, игры для Switch)? Выберите формат 30 Hz/FPS в разделе Захват > Источник для лучшего результата." },
+        ["RSFG runs instead."] = new[] { "RSFG est utilisé à la place.", "Se usa RSFG en su lugar.", "Stattdessen läuft RSFG.", "Вместо этого работает RSFG." },
+        ["NVIDIA's runtime is missing from the FrameGen folder. Reinstall Ripsaw Studio."] = new[] {
+            "Le moteur d'exécution de NVIDIA manque dans le dossier FrameGen. Réinstalle Ripsaw Studio.",
+            "Falta el entorno de ejecución de NVIDIA en la carpeta FrameGen. Reinstala Ripsaw Studio.",
+            "Die Laufzeitumgebung von NVIDIA fehlt im Ordner FrameGen. Installiere Ripsaw Studio neu.",
+            "В папке FrameGen нет среды выполнения NVIDIA. Переустановите Ripsaw Studio." },
+        ["Needs an NVIDIA RTX 40 or 50 graphics card."] = new[] { "Demande une carte graphique NVIDIA RTX 40 ou 50.", "Necesita una tarjeta gráfica NVIDIA RTX 40 o 50.", "Braucht eine NVIDIA-Grafikkarte der RTX 40 oder 50.", "Нужна видеокарта NVIDIA RTX 40 или 50." },
+        ["Frame generation could not start: {0}"] = new[] { "La génération d'images n'a pas pu démarrer : {0}", "La generación de fotogramas no pudo iniciarse: {0}", "Die Bildgenerierung konnte nicht starten: {0}", "Не удалось запустить генерацию кадров: {0}" },
+        ["Frame generation on: {0} {1}X"] = new[] { "Génération d'images active : {0} {1}X", "Generación de fotogramas activa: {0} {1}X", "Bildgenerierung an: {0} {1}X", "Генерация кадров включена: {0} {1}X" },
+        ["Frame generation on, recording continues in {0}"] = new[] { "Génération d'images activée, l'enregistrement continue dans {0}", "Generación de fotogramas activada, la grabación continúa en {0}", "Bildgenerierung an, die Aufnahme geht in {0} weiter", "Генерация кадров включена, запись продолжается в {0}" },
+        ["Frame generation off, recording continues in {0}"] = new[] { "Génération d'images coupée, l'enregistrement continue dans {0}", "Generación de fotogramas desactivada, la grabación continúa en {0}", "Bildgenerierung aus, die Aufnahme geht in {0} weiter", "Генерация кадров выключена, запись продолжается в {0}" },
+        ["Recording stopped: frame generation changed and a new file could not be started ({0})"] = new[] {
+            "Enregistrement arrêté : la génération d'images a changé et un nouveau fichier n'a pas pu être créé ({0})",
+            "Grabación detenida: la generación de fotogramas cambió y no se pudo iniciar un archivo nuevo ({0})",
+            "Aufnahme gestoppt: Die Bildgenerierung hat sich geändert und eine neue Datei konnte nicht begonnen werden ({0})",
+            "Запись остановлена: генерация кадров изменилась, а новый файл создать не удалось ({0})" },
+        ["Instant replay buffer cleared: frame generation changed the frame rate."] = new[] {
+            "Mémoire de l'Instant Replay vidée : la génération d'images a changé la fréquence d'images.",
+            "Búfer de repetición instantánea vaciado: la generación de fotogramas cambió la frecuencia.",
+            "Sofortwiederholungspuffer geleert: Die Bildgenerierung hat die Bildrate geändert.",
+            "Буфер мгновенного повтора очищен: генерация кадров изменила частоту кадров." },
+        ["Turning it on adds latency: every frame reaches the screen later, by about one source frame plus the time the graphics card takes to generate. Leave it off for games where reaction time matters."] = new[] {
+            "L'activer ajoute de la latence : chaque image arrive plus tard à l'écran, d'environ une image de la source plus le temps que met la carte graphique à générer. Laisse-la coupée pour les jeux où le temps de réaction compte.",
+            "Activarla añade latencia: cada fotograma llega más tarde a la pantalla, aproximadamente un fotograma de la fuente más el tiempo que tarda la tarjeta gráfica en generar. Déjala desactivada en juegos donde importa el tiempo de reacción.",
+            "Einschalten erhöht die Latenz: Jedes Bild erscheint später auf dem Bildschirm, etwa um ein Quellbild plus die Zeit, die die Grafikkarte zum Erzeugen braucht. Lass sie bei Spielen aus, bei denen die Reaktionszeit zählt.",
+            "Включение добавляет задержку: каждый кадр появляется на экране позже, примерно на один кадр источника плюс время, которое видеокарта тратит на генерацию. Не включайте её в играх, где важна скорость реакции." },
+        ["{0} {1}X paused: the graphics card needs {2:0} ms per frame, the source gives {3:0} ms. Real frames shown without delay."] = new[] {
+            "{0} {1}X en pause : la carte graphique demande {2:0} ms par image, la source en donne {3:0} ms. Les vraies images s'affichent sans délai.",
+            "{0} {1}X en pausa: la tarjeta gráfica necesita {2:0} ms por fotograma, la fuente da {3:0} ms. Los fotogramas reales se muestran sin retraso.",
+            "{0} {1}X pausiert: Die Grafikkarte braucht {2:0} ms pro Bild, die Quelle liefert {3:0} ms. Echte Bilder erscheinen ohne Verzögerung.",
+            "{0} {1}X на паузе: видеокарте нужно {2:0} мс на кадр, источник даёт {3:0} мс. Настоящие кадры показываются без задержки." },
+        ["{0} cannot keep up with this frame rate on {1}. Frame generation pauses, and resumes by itself if the game runs at a lower frame rate."] = new[] {
+            "{0} ne suit pas cette fréquence d'images sur {1}. La génération d'images se met en pause et reprend d'elle-même si le jeu tourne à une fréquence plus basse.",
+            "{0} no da abasto con esta frecuencia de fotogramas en {1}. La generación de fotogramas se pausa y se reanuda sola si el juego funciona a una frecuencia menor.",
+            "{0} kommt mit dieser Bildrate auf {1} nicht mit. Die Bildgenerierung pausiert und setzt von selbst wieder ein, wenn das Spiel mit niedrigerer Bildrate läuft.",
+            "{0} не успевает за этой частотой кадров на {1}. Генерация кадров приостанавливается и сама возобновится, если игра пойдёт с меньшей частотой кадров." },
+        ["This screen is plugged into {0}, not the graphics card drawing the preview. Choose {0} in Settings for a smoother picture."] = new[] {
+            "Cet écran est branché sur {0}, pas sur la carte graphique qui dessine l'aperçu. Choisis {0} dans les Paramètres pour une image plus fluide.",
+            "Esta pantalla está conectada a {0}, no a la tarjeta gráfica que dibuja la vista previa. Elige {0} en Ajustes para una imagen más fluida.",
+            "Dieser Bildschirm hängt an {0}, nicht an der Grafikkarte, die die Vorschau zeichnet. Wähle {0} in den Einstellungen für ein flüssigeres Bild.",
+            "Этот экран подключён к {0}, а не к видеокарте, которая рисует предпросмотр. Выберите {0} в настройках для более плавной картинки." },
     };
 }

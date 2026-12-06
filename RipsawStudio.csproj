@@ -15,7 +15,7 @@
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
     <AssemblyName>RipsawStudio</AssemblyName>
     <RootNamespace>RipsawStudio</RootNamespace>
-    <Version>1.6</Version>
+    <Version>1.7</Version>
     <!-- Lets this project be built from Linux/macOS as well as Windows. -->
     <EnableWindowsTargeting>true</EnableWindowsTargeting>
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
@@ -37,6 +37,19 @@
     <PackageReference Include="Vortice.Direct3D11" Version="3.6.2" />
     <PackageReference Include="Vortice.DXGI" Version="3.6.2" />
     <PackageReference Include="Vortice.D3DCompiler" Version="3.6.2" />
+    <PackageReference Include="Vortice.Direct3D12" Version="3.6.2" />
+  </ItemGroup>
+
+  <!-- AMD's signed FidelityFX library for FSR 3.1 frame generation (FidelityFX SDK 1.1.4, MIT)
+       and its license. -->
+  <ItemGroup>
+    <Content Include="FrameGen\*.dll;FrameGen\*.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <!-- NVIDIA's Video Effects runtime for VFG (four DLLs and NVIDIA's licenses, from NVIDIA's
+       nvidia-vfx 0.2.0.0 package), shipped in every build: nothing to download. -->
+  <ItemGroup>
+    <Content Include="FrameGen\VFG\**" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 
   <!-- Tidies the portable release: after "dotnet publish", any NAudio*/Vortice*/SharpGen*

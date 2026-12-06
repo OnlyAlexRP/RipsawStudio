@@ -138,6 +138,9 @@ public sealed class AppSettings
     public ContainerFormat Container { get; set; } = ContainerFormat.FragmentedMp4;
     public RateControl RateControl { get; set; } = RateControl.Cbr;
     public int Quality { get; set; } = 70;
+
+    // ---- frame generation (the machine's GPU decides what runs, so not part of a profile) ----
+    public RipsawStudio.Render.FrameGen.FrameGenSettings FrameGen { get; set; } = new();
     public int KeyframeSeconds { get; set; } = 2;
 
     /// <summary>
