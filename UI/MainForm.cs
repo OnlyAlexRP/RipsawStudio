@@ -172,6 +172,7 @@ public sealed class MainForm : Form
         // Nudging the buffer spinner would otherwise restart WASAPI on every click.
         _panel.AudioSelectionChanged += (_, _) => { _audioDebounce.Stop(); _audioDebounce.Start(); };
         _panel.PictureChanged += (_, _) => _engine.SetPicture(_settings.ToPicture());
+        _panel.FrameGenChanged += (_, _) => _engine.SetFrameGen(_settings.FrameGen);
         _panel.RecordingSettingsChanged += (_, _) => ApplyRecordSettings();
         _panel.DiagnosticsClicked += async (_, _) => await SaveDiagnostics();
         _panel.AdapterChanged += async (_, _) => await SwitchAdapter();
@@ -240,6 +241,7 @@ public sealed class MainForm : Form
         ApplyRecordSettings();
         ApplyDisplaySettings();
         ApplyReplaySettings();
+        _engine.SetFrameGen(_settings.FrameGen);
         _engine.SetPicture(_settings.ToPicture());
         _engine.Audio.Volume = _settings.Volume;
         _engine.Audio.Muted = _settings.Muted;
@@ -300,6 +302,7 @@ public sealed class MainForm : Form
         try { _panel.SetAdapters(await _engine.ListAdaptersAsync(), _settings.Adapter); }
         catch (Exception ex) { _toast.Show(Tr("Could not list graphics cards: {0}", ex.Message), true); }
         await RefreshEncoders();
+        await RefreshFrameGenAvailability();
 
         await RefreshDevices();
         RefreshAudioDevices();
@@ -921,6 +924,12 @@ public sealed class MainForm : Form
         catch (Exception ex) { _toast.Show(Tr("Screenshot: {0}", ex.Message), true); }
     }
 
+    private async Task RefreshFrameGenAvailability()
+    {
+        try { _panel.SetFrameGenAvailability(await _engine.FrameGenAvailabilityAsync()); }
+        catch { /* the notes just stay without an availability line */ }
+    }
+
     private async Task SwitchAdapter()
     {
         try
@@ -928,6 +937,7 @@ public sealed class MainForm : Form
             await _engine.SwitchAdapterAsync(_settings.Adapter);
             RestartAudio();
             await RefreshEncoders();
+            await RefreshFrameGenAvailability();
         }
         catch (Exception ex)
         {
@@ -993,6 +1003,7 @@ public sealed class MainForm : Form
     {
         _panel.SetLevel(stats.AudioPeak);
         _panel.SetMicLevel(_engine.Audio.MicPeakLevel);
+        _panel.SetFrameGenLive(stats.FrameGen);
 
         bool streaming = _engine.IsStreaming;
         bool recording = _engine.IsRecording;

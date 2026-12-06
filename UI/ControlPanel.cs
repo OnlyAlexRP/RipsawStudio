@@ -3,6 +3,7 @@ using RipsawStudio.Audio;
 using RipsawStudio.Capture;
 using RipsawStudio.Record;
 using RipsawStudio.Render;
+using RipsawStudio.Render.FrameGen;
 
 namespace RipsawStudio.UI;
 
@@ -102,6 +103,13 @@ internal sealed class ControlPanel : Form
     private readonly FlatCheck _replayEnabled = new();
     private readonly FlatCheck _globalKeys = new();
 
+    // Frame generation (Capture > Picture): one choice, Ripsaw works out the rest.
+    private readonly FlatCombo _fgMode = new();
+    private static readonly FrameGenMethod?[] FrameGenModes = { null, FrameGenMethod.Rsfg, FrameGenMethod.Vfg, FrameGenMethod.Fsr3 };
+    private readonly Label _fgNote = new();
+    private readonly Label _fgLive = new();
+    private List<FrameGenAvailability> _fgAvailability = new();
+
     private readonly FlatButton _startStop = new() { ButtonRole = FlatButton.Role.Accent, Glyph = UiIcon.Play };
     private readonly FlatButton _rescan = new() { Glyph = UiIcon.Refresh };
     private readonly LevelMeter _meter = new();
@@ -138,6 +146,7 @@ internal sealed class ControlPanel : Form
     public event EventHandler? AudioSelectionChanged;
     public event EventHandler? PictureChanged;
     public event EventHandler? DisplayChanged;
+    public event EventHandler? FrameGenChanged;
     public event EventHandler? RecordingSettingsChanged;
     public event EventHandler? AdapterChanged;
     public event EventHandler? StartStopClicked;
@@ -224,6 +233,7 @@ internal sealed class ControlPanel : Form
         _replayBuffer, _replaySave, _recordsFolder, _replayFolder, _screenshotsFolder,
         _vsync, _passthrough, _desktopAudio, _exclusive, _onTop, _autoStart, _showStats, _micEnabled, _micMuted,
         _micMonitor, _micDucking, _replayEnabled, _globalKeys,
+        _fgMode, _fgNote, _fgLive,
         _startStop, _rescan, _meter, _micMeter,
         _liveStatus, _statusLine, _recordState, _replayState, _encoderNote, _containerNote, _updateStatus, _download, _library,
     }.Concat(_keyFields.Values);
@@ -255,6 +265,8 @@ internal sealed class ControlPanel : Form
         _rate.Items = new[] { Tr("Constant"), Tr("Variable"), Tr("Quality") };
 
         _vsync.Text = Tr("Wait for vsync");
+        _fgMode.Items.Clear();
+        foreach (var name in new[] { Tr("Disabled"), "RSFG", "NVIDIA VFG", "AMD FSR 3.1" }) _fgMode.Items.Add(name);
         _passthrough.Text = Tr("Play the game sound through the output");
         _desktopAudio.Text = Tr("Record the PC sound instead of the game sound");
         _exclusive.Text = Tr("Exclusive output, for the lowest delay");
@@ -374,6 +386,15 @@ internal sealed class ControlPanel : Form
         _replayFolder.PathChanged += (_, path) => { _settings.ReplayFolder = path; Raise(ReplaySettingsChanged); ReloadRecent(); };
 
         _vsync.CheckedChanged += (_, _) => { _settings.VSync = _vsync.Checked; Raise(DisplayChanged); };
+        _fgMode.SelectedIndexChanged += (_, _) =>
+        {
+            if (_binding || _fgMode.SelectedIndex < 0) return;
+            var mode = FrameGenModes[_fgMode.SelectedIndex];
+            _settings.FrameGen.Enabled = mode is not null;
+            if (mode is { } method) _settings.FrameGen.Method = method;
+            RefreshFrameGen();
+            Raise(FrameGenChanged);
+        };
         _passthrough.CheckedChanged += (_, _) => { _settings.AudioPassthrough = _passthrough.Checked; Raise(AudioSelectionChanged); };
         _desktopAudio.CheckedChanged += (_, _) => { _settings.RecordDesktopAudio = _desktopAudio.Checked; Raise(AudioSelectionChanged); };
         _exclusive.CheckedChanged += (_, _) => { _settings.AudioExclusive = _exclusive.Checked; Raise(AudioSelectionChanged); };
@@ -507,6 +528,14 @@ internal sealed class ControlPanel : Form
         s.Group("Cleanup");
         s.Slider("Smoothing", _smoothing, _smoothingValue);
         s.Note("For cheap cards that produce blocky pixels. Stay between 0.25 and 0.50; more blurs fine detail.");
+
+        s.Group("Frame generation");
+        s.Row("Frame generation", _fgMode);
+        s.Text(_fgNote, minLines: 2);
+        s.Note("Adds frames between the real ones for smoother motion, in the preview, recordings and instant replay. Turning it on or off starts a new recording file and clears the replay buffer.");
+        s.Note("Turning it on adds latency: every frame reaches the screen later, by about one source frame plus the time the graphics card takes to generate. Leave it off for games where reaction time matters.");
+        s.Note("Playing a 30 FPS game (GTA VI, Switch games)? Pick a 30 Hz/FPS format in Capture > Source for the best result.");
+        s.Mono(_fgLive);
         s.Finish();
     }
 
@@ -1046,6 +1075,9 @@ internal sealed class ControlPanel : Form
         _screenshotsFolder.Path = _settings.ScreenshotsFolder;
 
         _vsync.Checked = _settings.VSync;
+        _fgMode.SelectedIndex = _settings.FrameGen.Enabled
+            ? Math.Max(1, Array.IndexOf(FrameGenModes, (FrameGenMethod?)_settings.FrameGen.Method)) : 0;
+        RefreshFrameGen();
         _passthrough.Checked = _settings.AudioPassthrough;
         _desktopAudio.Checked = _settings.RecordDesktopAudio;
         _exclusive.Checked = _settings.AudioExclusive;
@@ -1252,6 +1284,38 @@ internal sealed class ControlPanel : Form
         _replayArmed = armed;
         _replaySaving = saving;
         _nav.SetReplayAvailable(armed, saving);
+    }
+
+    /// <summary>Which frame generation methods run on this PC; refreshes the Picture page's notes.</summary>
+    public void SetFrameGenAvailability(List<FrameGenAvailability> availability)
+    {
+        _fgAvailability = availability;
+        RefreshFrameGen();
+    }
+
+    /// <summary>The live numbers under the frame generation options.</summary>
+    public void SetFrameGenLive(string text) => _fgLive.Text = text.Length == 0 ? "" : text;
+
+    private static readonly Dictionary<FrameGenMethod, string> FrameGenHints = new()
+    {
+        [FrameGenMethod.Rsfg] = "Ripsaw's own frame generation: runs on any graphics card, with the least delay.",
+        [FrameGenMethod.Vfg] = "NVIDIA's video frame generation, for RTX 40 and 50 graphics cards.",
+        [FrameGenMethod.Fsr3] = "AMD FidelityFX frame generation: runs on any graphics card, 2X only.",
+    };
+
+    /// <summary>The line under the frame generation choice: what it is, and whether it runs here.</summary>
+    private void RefreshFrameGen()
+    {
+        var fg = _settings.FrameGen;
+        if (!fg.Enabled)
+        {
+            _fgNote.Text = Tr("Smoother motion for 30 and 60 FPS games. Unsure? Pick RSFG: it runs on every graphics card.");
+            return;
+        }
+        string note = Tr(FrameGenHints[fg.Method]);
+        var available = _fgAvailability.FirstOrDefault(a => a.Method == fg.Method);
+        if (available is { Available: false }) note += Environment.NewLine + Tr(available.Reason) + " " + Tr("RSFG runs instead.");
+        _fgNote.Text = note;
     }
 
     public void SetLiveStatus(bool live, string text)

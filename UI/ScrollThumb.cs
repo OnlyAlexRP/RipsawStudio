@@ -3,8 +3,8 @@ using System.Drawing.Drawing2D;
 namespace RipsawStudio.UI;
 
 /// <summary>
-/// A thin, discreet scroll indicator for <see cref="SettingsPanel"/>. The wheel already
-/// scrolls a page (see SettingsPanel's message filter); this just shows where you are, and
+/// A thin, discreet scroll indicator for <see cref="ControlPanel"/>. The wheel already
+/// scrolls a page (see ControlPanel's WheelFilter); this just shows where you are, and
 /// can be dragged directly for pages long enough to need it. Hides itself entirely when a
 /// page already fits the window.
 /// </summary>
