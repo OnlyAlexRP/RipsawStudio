@@ -5,6 +5,7 @@ using RipsawStudio.Audio;
 using RipsawStudio.Interop;
 using RipsawStudio.Record;
 using RipsawStudio.Render;
+using RipsawStudio.Render.FrameGen;
 
 namespace RipsawStudio.Capture;
 
@@ -47,6 +48,8 @@ public sealed class EngineStats
     public string? ReplayError { get; init; }
     /// <summary>Seconds since the last frame arrived while live; large means no signal.</summary>
     public double SecondsSinceFrame { get; init; }
+    /// <summary>Frame generation's live numbers, or empty when it is off.</summary>
+    public string FrameGen { get; init; } = "";
 }
 
 /// <summary>A recording started, stopped or moved on to a new file without the UI asking.</summary>
@@ -129,6 +132,33 @@ public sealed class CaptureEngine : IDisposable
     private bool _softwareFallback;
     private string? _adapter;
     private PictureSettings _picture = new();
+
+    // ---- frame generation (see FrameGenPipeline) ----
+    /// <summary>What the user asked for. Replaced whole; the render thread acts on it.</summary>
+    private volatile FrameGenSettings _frameGenWanted = new();
+    /// <summary>The live pipeline. Render thread, under the presenter lock.</summary>
+    private FrameGenPipeline? _fg;
+    /// <summary>What the live pipeline, or the one being built, was made for; empty when off.</summary>
+    private string _fgKey = "";
+    private Task<FrameGenPipeline>? _fgBuild;
+    /// <summary>
+    /// The pipeline is live: the capture thread hands every frame over in order (not just the
+    /// newest) and leaves recording and replay to the render thread.
+    /// </summary>
+    private volatile bool _fgActive;
+    private volatile int _fgMultiplier = 1;
+    private bool _fgDisplayToken;
+    // Frame generation's display slot: when it came free, when the last one was given up, and
+    // the duplicated display wait it comes through (see DisplayWait).
+    private long _slotAt, _slotWantedAt;
+    private WaitHandle? _displayWait;
+    private Presenter? _displayWaitOwner;
+    private int _displayWaitVersion = -1;
+    private bool _fgWarned;
+    private readonly ConcurrentQueue<PendingFrame> _fgFrames = new();
+    private readonly PreciseWait _preciseWait = new();
+    /// <summary>Which thread feeds the take and the replay buffer, fixed when each one starts.</summary>
+    private volatile bool _recorderFg, _replayFg;
 
     private IntPtr _pendingHwnd;
     private int _pendingWidth, _pendingHeight;
@@ -258,6 +288,21 @@ public sealed class CaptureEngine : IDisposable
             lock (_presenterLock) _presenter?.SetPicture(copy);
         });
     }
+
+    /// <summary>
+    /// Frame generation for the preview, recordings and the replay buffer. Turning it on or off
+    /// carries a running take on in a new file and restarts the replay buffer, because the
+    /// frame rate they are written at changes.
+    /// </summary>
+    public void SetFrameGen(FrameGenSettings settings)
+    {
+        _frameGenWanted = settings.Clone();
+        _frameReady.Set();
+    }
+
+    /// <summary>Which frame generation methods can run on the preview's GPU, and why not.</summary>
+    public Task<List<FrameGenAvailability>> FrameGenAvailabilityAsync() =>
+        Invoke(() => FrameGenCatalog.Check(_presenter));
 
     /// <summary>Every GPU that could drive the preview.</summary>
     public Task<List<string>> ListAdaptersAsync() => Invoke(Presenter.ListAdapters);
@@ -417,8 +462,11 @@ public sealed class CaptureEngine : IDisposable
         var settings = _recordSettings.Clone();
         var plan = BuildPlan(settings);
         var recorder = new Recorder();
-        recorder.Start(path, settings, plan, settings.Container, _outputSubtype,
-                       _frameWidth, _frameHeight, _fpsNum, _fpsDen, Audio.CaptureFormat);
+        bool fg = _fgActive;
+        var (subtype, fpsNum) = EncodeFormat(fg);
+        recorder.Start(path, settings, plan, settings.Container, subtype,
+                       _frameWidth, _frameHeight, fpsNum, _fpsDen, Audio.CaptureFormat);
+        _recorderFg = fg;
         _recordingEncoder = recorder.ActiveEncoder is { Length: > 0 } active && active != "unknown"
             ? $"{active} {(plan.Codec == VideoCodec.Hevc ? "HEVC" : "H.264")}"
             : plan.Description;
@@ -547,8 +595,11 @@ public sealed class CaptureEngine : IDisposable
         try
         {
             var settings = _recordSettings.Clone();
-            _replay.Start(settings, BuildPlan(settings), _outputSubtype,
-                          _frameWidth, _frameHeight, _fpsNum, _fpsDen, audioFormat, _clock.Elapsed.Ticks);
+            bool fg = _fgActive;
+            var (subtype, fpsNum) = EncodeFormat(fg);
+            _replay.Start(settings, BuildPlan(settings), subtype,
+                          _frameWidth, _frameHeight, fpsNum, _fpsDen, audioFormat, _clock.Elapsed.Ticks);
+            _replayFg = fg;
         }
         catch (Exception ex)
         {
@@ -611,6 +662,7 @@ public sealed class CaptureEngine : IDisposable
                 SourceFps = _fpsDen == 0 ? 0 : (double)_fpsNum / _fpsDen,
                 Gpu = _presenter?.AdapterDetail ?? "none",
                 DisplayHz = _presenter?.DisplayRefreshHz ?? 0,
+                DisplayAdapter = _presenter is { CrossAdapter: true } p ? p.DisplayAdapterName : null,
                 VSync = _vsync,
                 Pacing = _presenter?.PacingDescription ?? "no renderer",
                 SoftwarePath = _softwareFallback,
@@ -730,9 +782,10 @@ public sealed class CaptureEngine : IDisposable
             // are running the replay gets a clone - buffer references only, no pixels copied.
             // With only one of them running there is nothing to collide with, and the clone
             // is skipped: it is three COM calls and an allocation on the per-frame path.
-            if (_replay.IsRunning)
+            // With frame generation on, the render thread writes the generated stream instead.
+            if (_replay.IsRunning && !_replayFg)
             {
-                bool contested = IsRecording;
+                bool contested = IsRecording && !_recorderFg;
                 IMFSample? clone = null;
                 try
                 {
@@ -746,7 +799,7 @@ public sealed class CaptureEngine : IDisposable
             string? writeError = null;
             lock (_recordLock)
             {
-                if (_recorder is { IsRecording: true } recorder)
+                if (_recorder is { IsRecording: true } recorder && !_recorderFg)
                 {
                     try { recorder.WriteVideo(sample, _clock.Elapsed.Ticks, frameDuration); }
                     catch (Exception ex) { writeError = ex.Message; }
@@ -792,6 +845,19 @@ public sealed class CaptureEngine : IDisposable
             ArrivalTicks = _clock.Elapsed.Ticks,
             Generation = _presenterGeneration,
         };
+        if (_fgActive)
+        {
+            // Frame generation needs every frame, in order. A few frames of slack absorb a
+            // slow generation; beyond that the oldest goes, as the newest-only slot would.
+            _fgFrames.Enqueue(frame);
+            while (_fgFrames.Count > 4 && _fgFrames.TryDequeue(out var old))
+            {
+                MfHelpers.Release(old.Sample);
+                Interlocked.Increment(ref _framesDropped);
+            }
+            _frameReady.Set();
+            return;
+        }
         lock (_slotLock)
         {
             displaced = _pending;
@@ -833,9 +899,19 @@ public sealed class CaptureEngine : IDisposable
         {
             if (!_streaming)
             {
+                if (_fgKey.Length > 0) StopFrameGen();
                 _frameReady.WaitOne(50);
                 continue;
             }
+
+            UpdateFrameGen();
+            if (_fgActive)
+            {
+                FrameGenStep();
+                continue;
+            }
+            // A frame the capture thread queued just as frame generation went off.
+            while (_fgFrames.TryDequeue(out var stray)) MfHelpers.Release(stray.Sample);
 
             // 1. Get something to show BEFORE waiting on the display. Waiting first and then
             //    finding nothing to draw costs a whole refresh, because the next attempt has
@@ -895,6 +971,273 @@ public sealed class CaptureEngine : IDisposable
             }
         }
         DiscardPending();
+        StopFrameGen();
+    }
+
+    // ---- frame generation, render thread -----------------------------------------------
+
+    /// <summary>
+    /// Matches the pipeline to what is asked for: tears it down when the settings, the input
+    /// or the GPU change, builds the new one on the pool (loading a model takes seconds, and
+    /// the preview keeps running meanwhile), and takes it live once built.
+    /// </summary>
+    private void UpdateFrameGen()
+    {
+        var wanted = _frameGenWanted;
+        var presenter = _presenter;
+        int w = _frameWidth, h = _frameHeight;
+        double fps = _fpsDen == 0 || _fpsNum == 0 ? 60 : (double)_fpsNum / _fpsDen;
+        var method = wanted.Method;
+        int multiplier = FrameGenCatalog.Multiplier(method, fps, presenter?.DisplayRefreshHz ?? 0);
+        string key = wanted.Enabled && presenter is not null && w > 0 && h > 0
+            ? $"{_presenterGeneration}|{w}x{h}|{fps:F3}|{multiplier}|{method}"
+            : "";
+
+        if (key == _fgKey)
+        {
+            if (_fgBuild is not { IsCompleted: true } build) return;
+            _fgBuild = null;
+            if (!build.IsCompletedSuccessfully)
+            {
+                string reason = build.Exception?.GetBaseException().Message ?? "cancelled";
+                Failed?.Invoke(this, Tr("Frame generation could not start: {0}", reason));
+                return;
+            }
+            var pipeline = build.Result;
+            lock (_presenterLock)
+            {
+                if (!ReferenceEquals(pipeline.Presenter, _presenter)) { pipeline.Dispose(); return; }
+                _fg = pipeline;
+            }
+            _fgMultiplier = pipeline.Multiplier;
+            _fgWarned = false;
+            _fgDisplayToken = false;
+            DiscardPending();
+            _fgActive = true;
+            Post(OnFrameGenModeChanged);
+            Status?.Invoke(this, Tr("Frame generation on: {0} {1}X", pipeline.Name, pipeline.Multiplier));
+            return;
+        }
+
+        StopFrameGen();
+        _fgKey = key;
+        if (key.Length == 0) return;
+        _fgBuild = Task.Run(() =>
+        {
+            var bridge = new D3D12Bridge(presenter!.Device, presenter.Context, presenter.AdapterLuid);
+            IFrameGenerator generator;
+            try { generator = FrameGenCatalog.Create(method, bridge, w, h, multiplier); }
+            catch { bridge.Dispose(); throw; }
+            try { return new FrameGenPipeline(presenter, generator, w, h, multiplier, fps); }
+            catch { generator.Dispose(); throw; }
+        });
+    }
+
+    /// <summary>Takes the pipeline down (and any build in progress). Render thread only.</summary>
+    private void StopFrameGen()
+    {
+        bool wasActive = _fgActive;
+        _fgActive = false;
+        _fgMultiplier = 1;
+        _fgKey = "";
+        FrameGenPipeline? old;
+        lock (_presenterLock)
+        {
+            old = _fg;
+            _fg = null;
+        }
+        // Releasing the model waits for the GPU and frees its memory: a few hundred ms the
+        // preview would otherwise spend frozen. Nothing else refers to the pipeline now.
+        if (old is not null) _ = Task.Run(old.Dispose);
+        while (_fgFrames.TryDequeue(out var frame)) MfHelpers.Release(frame.Sample);
+        CancelFrameGenBuild();
+        if (wasActive) Post(OnFrameGenModeChanged);
+    }
+
+    private void CancelFrameGenBuild()
+    {
+        if (_fgBuild is not { } build) return;
+        _fgBuild = null;
+        _ = build.ContinueWith(t => { if (t.IsCompletedSuccessfully) t.Result.Dispose(); }, TaskScheduler.Default);
+    }
+
+    /// <summary>
+    /// Capture thread. The take and the replay buffer are written at a new rate by a new
+    /// thread now: the take carries on in a new file, the buffer starts over.
+    /// </summary>
+    private void OnFrameGenModeChanged()
+    {
+        bool fg = _fgActive;
+        if (IsRecording && _recorderFg != fg)
+            ContinueRecordingInNewFile(
+                next => Tr(fg ? "Frame generation on, recording continues in {0}" : "Frame generation off, recording continues in {0}", Path.GetFileName(next)),
+                ex => Tr("Recording stopped: frame generation changed and a new file could not be started ({0})", ex.Message));
+        if (_replay.IsRunning && _replayFg != fg)
+        {
+            _replay.Stop();
+            Status?.Invoke(this, Tr("Instant replay buffer cleared: frame generation changed the frame rate."));
+        }
+        ApplyReplayState();
+    }
+
+    /// <summary>
+    /// One turn of the render loop with frame generation on. It sleeps on a captured frame, a
+    /// finished generation and a free display slot at once: a frame that comes in while the
+    /// display is busy is decoded and checked straight away, so the pair it closes starts
+    /// generating then, not after the next vblank.
+    /// </summary>
+    private void FrameGenStep()
+    {
+        var fg = _fg;
+        if (fg is null) return;
+
+        var toWrite = new List<(IMFSample Sample, long Time, long Duration)>();
+        bool shown = false;
+        long? due = null;
+        WaitHandle? display = null;
+        try
+        {
+            lock (_presenterLock)
+            {
+                var presenter = _presenter;
+                if (presenter is null || !ReferenceEquals(fg.Presenter, presenter)) return;
+
+                while (_fgFrames.TryDequeue(out var frame))
+                {
+                    try
+                    {
+                        if (frame.Generation == _presenterGeneration && !fg.Push(frame.Sample, frame.ArrivalTicks, _clock.Elapsed.Ticks))
+                            Interlocked.Increment(ref _framesDropped);
+                    }
+                    finally { MfHelpers.Release(frame.Sample); }
+                }
+
+                // Hold a display slot first, then pick the frame: the pick is then as fresh as it can be.
+                if (!_fgDisplayToken)
+                {
+                    display = DisplayWait(presenter);
+                    if (display is null || display.WaitOne(0)) TookDisplaySlot();
+                }
+
+                bool encoding = (_recorderFg && IsRecording) || (_replayFg && _replay.IsRunning);
+                fg.Encoding = encoding;
+                if (encoding)
+                {
+                    var colour = new VideoShaders.Colour(_recordSettings.FullRangeSource,
+                        VideoShaders.Resolve(_picture, _frameHeight, false, false).Bt709);
+                    fg.DrainEncode((frame, time, duration) =>
+                        toWrite.Add((presenter.CreateNv12Sample(frame, colour), time, duration)));
+                }
+
+                long now = _clock.Elapsed.Ticks;
+                if (_fgDisplayToken)
+                {
+                    var next = fg.NextForDisplay(now, _slotAt, (long)(presenter.RefreshPeriodMs * 10_000));
+                    if (next is not null)
+                    {
+                        presenter.Show(next);
+                        long done = _clock.Elapsed.Ticks;
+                        double ms = (done - now) / 10_000.0;
+                        _presentMsAvg = _presentMsAvg == 0 ? ms : _presentMsAvg * 0.9 + ms * 0.1;
+                        _pipelineMsAvg = fg.DelayMs;
+                        Interlocked.Increment(ref _presentWindowFrames);
+                        _trace?.AddPresent(done, _waitMsAvg, ms, fg.DelayMs, presenter.QueuedFrames);
+                        _fgDisplayToken = false;
+                        _slotWantedAt = done;
+                        shown = true;
+                    }
+                }
+                else fg.Poll();
+                // Nothing to show without a slot: only the repeat checks have a time to keep.
+                due = _fgDisplayToken ? Earliest(fg.NextShowDue(now, _slotAt, (long)(presenter.RefreshPeriodMs * 10_000)), fg.NextCheckDue) : fg.NextCheckDue;
+            }
+        }
+        catch (Exception ex)
+        {
+            Failed?.Invoke(this, Tr("Display: {0}", ex.Message));
+        }
+        finally
+        {
+            foreach (var (sample, time, duration) in toWrite) WriteGenerated(sample, time, duration);
+        }
+
+        if (shown) return;   // straight back: the next slot is waited on with the rest
+        long wait = 200_000;
+        if (due is not null)
+        {
+            // A repeat check the GPU has not answered yet is looked at again every half millisecond.
+            wait = Math.Clamp(due.Value - _clock.Elapsed.Ticks, 5_000, 200_000);
+        }
+        WaitHandle[] wake = display is not null && !_fgDisplayToken
+            ? [display, _frameReady, fg.Completed]
+            : [_frameReady, fg.Completed];
+        if (_preciseWait.Wait(wake, wait) == 0 && wake.Length == 3) TookDisplaySlot();
+        else if (!_fgDisplayToken && _clock.Elapsed.Ticks - _slotWantedAt > 1_000_000)
+        {
+            // No slot for 100 ms: the swap chain may have been rebuilt under a reused handle.
+            _displayWaitVersion = -1;
+        }
+    }
+
+    private static long? Earliest(long? a, long? b) => a is null ? b : b is null ? a : Math.Min(a.Value, b.Value);
+
+    /// <summary>The render thread now holds a display slot: it may present one frame.</summary>
+    private void TookDisplaySlot()
+    {
+        long now = _clock.Elapsed.Ticks;
+        double waitMs = Math.Max(0, now - _slotWantedAt) / 10_000.0;
+        _waitMsAvg = _waitMsAvg == 0 ? waitMs : _waitMsAvg * 0.9 + waitMs * 0.1;
+        _fgDisplayToken = true;
+        _slotAt = now;
+    }
+
+    /// <summary>
+    /// The presenter's display wait, duplicated so the render thread can sleep on it next to the
+    /// capture and GPU events without the presenter lock. Null when the swap chain has none
+    /// (presenting then paces itself). Presenter lock held.
+    /// </summary>
+    private WaitHandle? DisplayWait(Presenter presenter)
+    {
+        if (!ReferenceEquals(presenter, _displayWaitOwner) || presenter.DisplayWaitVersion != _displayWaitVersion)
+        {
+            _displayWait?.Dispose();
+            _displayWait = presenter.DuplicateDisplayWait();
+            _displayWaitOwner = presenter;
+            _displayWaitVersion = presenter.DisplayWaitVersion;
+        }
+        return _displayWait;
+    }
+
+    /// <summary>Render thread: one frame of the generated stream to the take and the replay buffer.</summary>
+    private void WriteGenerated(IMFSample sample, long time, long duration)
+    {
+        try
+        {
+            if (_replayFg && _replay.IsRunning)
+            {
+                bool contested = _recorderFg && IsRecording;
+                IMFSample? clone = null;
+                try
+                {
+                    if (contested) clone = MfHelpers.CloneSample(sample);
+                    _replay.WriteVideo(clone ?? sample, time, duration);
+                }
+                catch (Exception ex) { Failed?.Invoke(this, Tr("Instant replay: {0}", ex.Message)); }
+                finally { MfHelpers.Release(clone); }
+            }
+
+            string? writeError = null;
+            lock (_recordLock)
+            {
+                if (_recorder is { IsRecording: true } recorder && _recorderFg)
+                {
+                    try { recorder.WriteVideo(sample, time, duration); }
+                    catch (Exception ex) { writeError = ex.Message; }
+                }
+            }
+            if (writeError is not null) EndRecordingUnasked("Recording stopped: " + writeError, isError: true);
+        }
+        finally { MfHelpers.Release(sample); }
     }
 
     private void ApplyFormatChange()
@@ -919,32 +1262,9 @@ public sealed class CaptureEngine : IDisposable
         // rather than just stopping - a console switching mode (docking a Switch, a game
         // going to 4K) used to end the recording while the UI still showed it running.
         if (IsRecording)
-        {
-            string? finished = RecordingPath;
-            _ = DetachAndFinish();
-            try
-            {
-                string next = NextPartPath();
-                StartRecorderCore(next);
-                RecordingChanged?.Invoke(this, new RecordingChangedEventArgs
-                {
-                    Recording = true,
-                    Path = next,
-                    FinishedPath = finished,
-                    Message = Tr("Input changed to {0}, recording continues in {1}", $"{w}x{h}", Path.GetFileName(next)),
-                });
-            }
-            catch (Exception ex)
-            {
-                RecordingChanged?.Invoke(this, new RecordingChangedEventArgs
-                {
-                    Recording = false,
-                    FinishedPath = finished,
-                    Message = Tr("Recording stopped: the input changed and a new file could not be started ({0})", ex.Message),
-                    IsError = true,
-                });
-            }
-        }
+            ContinueRecordingInNewFile(
+                next => Tr("Input changed to {0}, recording continues in {1}", $"{w}x{h}", Path.GetFileName(next)),
+                ex => Tr("Recording stopped: the input changed and a new file could not be started ({0})", ex.Message));
 
         // Segments of two different sizes cannot be joined, so the buffer starts over.
         if (_replay.IsRunning)
@@ -954,6 +1274,42 @@ public sealed class CaptureEngine : IDisposable
         }
         ApplyReplayState();
     }
+
+    /// <summary>Capture thread. Finalises the take and carries on in the next part file.</summary>
+    private void ContinueRecordingInNewFile(Func<string, string> message, Func<Exception, string> failure)
+    {
+        string? finished = RecordingPath;
+        _ = DetachAndFinish();
+        try
+        {
+            string next = NextPartPath();
+            StartRecorderCore(next);
+            RecordingChanged?.Invoke(this, new RecordingChangedEventArgs
+            {
+                Recording = true,
+                Path = next,
+                FinishedPath = finished,
+                Message = message(next),
+            });
+        }
+        catch (Exception ex)
+        {
+            RecordingChanged?.Invoke(this, new RecordingChangedEventArgs
+            {
+                Recording = false,
+                FinishedPath = finished,
+                Message = failure(ex),
+                IsError = true,
+            });
+        }
+    }
+
+    /// <summary>
+    /// What the encoders are fed: the card's own frames, or with frame generation NV12 made
+    /// on the GPU at the generated rate.
+    /// </summary>
+    private (Guid Subtype, uint FpsNum) EncodeFormat(bool frameGen) =>
+        frameGen ? (Mf.MFVideoFormat_NV12, _fpsNum * (uint)_fgMultiplier) : (_outputSubtype, _fpsNum);
 
     private string NextPartPath()
     {
@@ -1028,6 +1384,8 @@ public sealed class CaptureEngine : IDisposable
         ApplyReplayState();
         Status?.Invoke(this, Tr("Preview on: {0}", $"{_frameWidth}x{_frameHeight} {Mf.DescribeSubtype(_outputSubtype)}") +
                              (_softwareFallback ? " (" + Tr("software") + ")" : " (GPU)"));
+        if (_presenter is { CrossAdapter: true } crossed)
+            Status?.Invoke(this, Tr("This screen is plugged into {0}, not the graphics card drawing the preview. Choose {0} in Settings for a smoother picture.", crossed.DisplayAdapterName));
     }
 
     private void StopCore()
@@ -1143,6 +1501,25 @@ public sealed class CaptureEngine : IDisposable
             _fpsWindowStart = now;
         }
 
+        string frameGen = "";
+        if (_fgActive && _fg is { } fg)
+        {
+            int generated = Interlocked.Exchange(ref fg.PairsGenerated, 0);
+            int skipped = Interlocked.Exchange(ref fg.PairsSkipped, 0);
+            int repeats = Interlocked.Exchange(ref fg.Repeats, 0);
+            frameGen = $"{fg.Name} {fg.Multiplier}X: {generated * 2} pairs/s, {skipped * 2} skipped, {repeats * 2} repeats/s, GPU {fg.LoadMs:0} ms, delay {fg.DelayMs:0} ms";
+            _trace?.AddFrameGen(_clock.Elapsed.Ticks, fg.Name, fg.Multiplier, generated, skipped, repeats,
+                                fg.LoadMs, fg.DelayMs, fg.Overloaded, Volatile.Read(ref fg.CatchUps));
+            if (fg.Overloaded) frameGen = Tr("{0} {1}X paused: the graphics card needs {2:0} ms per frame, the source gives {3:0} ms. Real frames shown without delay.", fg.Name, fg.Multiplier, fg.LoadMs, fg.PairMs);
+            // Once per start: the graphics card is too slow for this frame rate.
+            if (!_fgWarned && fg.Overloaded)
+            {
+                _fgWarned = true;
+                Status?.Invoke(this, Tr("{0} cannot keep up with this frame rate on {1}. Frame generation pauses, and resumes by itself if the game runs at a lower frame rate.",
+                                        fg.Name, _presenter?.AdapterName ?? ""));
+            }
+        }
+
         long recordingBytes = 0;
         if (RecordingPath is { } path)
         {
@@ -1176,6 +1553,7 @@ public sealed class CaptureEngine : IDisposable
             ReplayBufferedSeconds = Math.Min(_replay.BufferedSeconds, _replayBufferSeconds),
             ReplayError = _replayError ?? _replay.LastError,
             SecondsSinceFrame = _streaming ? (_clock.Elapsed.Ticks - _lastFrameTicks) / 10_000_000.0 : 0,
+            FrameGen = frameGen,
         });
     }
 
@@ -1221,6 +1599,8 @@ public sealed class CaptureEngine : IDisposable
         {
             _wake.Dispose();
             _frameReady.Dispose();
+            _preciseWait.Dispose();
+            _displayWait?.Dispose();
         }
     }
 }

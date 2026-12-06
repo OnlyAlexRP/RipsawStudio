@@ -10,6 +10,8 @@ internal sealed class TraceContext
     public required double SourceFps { get; init; }
     public required string Gpu { get; init; }
     public required double DisplayHz { get; init; }
+    /// <summary>The GPU the screen is plugged into, when that is not the one drawing.</summary>
+    public string? DisplayAdapter { get; init; }
     public required bool VSync { get; init; }
     public required string Pacing { get; init; }
     public required bool SoftwarePath { get; init; }
@@ -46,6 +48,11 @@ internal sealed class PerfTrace
     private readonly float[] _queued = new float[Capacity];
     private int _presentCount;
 
+    // Frame generation, one entry per stats tick (twice a second) while it runs.
+    private readonly record struct FrameGenTick(string Method, int Multiplier, int Generated, int Skipped,
+                                                int Repeats, double GpuMs, double DelayMs, bool Paused, int CatchUps);
+    private readonly List<FrameGenTick> _frameGen = new();
+
     public TaskCompletionSource<string> Completion { get; }
 
     public PerfTrace(long nowTicks, int seconds, long droppedAtStart, TaskCompletionSource<string> completion)
@@ -63,6 +70,17 @@ internal sealed class PerfTrace
     {
         if (_captureCount >= Capacity || ticks > _endTicks) return;
         _captureTicks[_captureCount++] = ticks;
+    }
+
+    /// <summary>
+    /// Called on the capture thread only, with the pipeline's counters for the last half second
+    /// (<paramref name="catchUps"/> counts since the pipeline started).
+    /// </summary>
+    public void AddFrameGen(long ticks, string method, int multiplier, int generated, int skipped, int repeats,
+                            double gpuMs, double delayMs, bool paused, int catchUps)
+    {
+        if (ticks > _endTicks || _frameGen.Count >= Capacity) return;
+        _frameGen.Add(new FrameGenTick(method, multiplier, generated, skipped, repeats, gpuMs, delayMs, paused, catchUps));
     }
 
     /// <summary>Called on the render thread only.</summary>
@@ -88,6 +106,8 @@ internal sealed class PerfTrace
         sb.AppendLine($"Written        {DateTime.Now:yyyy-MM-dd HH:mm:ss}");
         sb.AppendLine($"Source         {context.Width}x{context.Height} {context.Format} @ {context.SourceFps:0.##} Hz");
         sb.AppendLine($"Display        {context.DisplayHz:0} Hz, vsync {(context.VSync ? "ON" : "off")}");
+        if (context.DisplayAdapter is { Length: > 0 } other)
+            sb.AppendLine($"               screen plugged into {other}, so every frame is copied between GPUs");
         sb.AppendLine($"Graphics       {context.Gpu}");
         sb.AppendLine($"Path           {(context.SoftwarePath ? "software" : "GPU")}");
         sb.AppendLine($"Pacing         {context.Pacing}");
@@ -113,12 +133,41 @@ internal sealed class PerfTrace
         Row(sb, "shown interval", Intervals(_presentTicks, _presentCount));
         Row(sb, "display wait", Copy(_waitMs, _presentCount));
         Row(sb, "draw", Copy(_drawMs, _presentCount));
-        Row(sb, "lag arrival->screen", Copy(_lagMs, _presentCount));
+        // With frame generation on, the render thread reports the generation delay instead.
+        Row(sb, _frameGen.Count > 0 ? "frame gen delay" : "lag arrival->screen", Copy(_lagMs, _presentCount));
         Row(sb, "frames queued (count)", Copy(_queued, _presentCount));
         sb.AppendLine();
 
+        AppendFrameGen(sb);
         AppendVerdict(sb, context, seconds, dropped);
         return sb.ToString();
+    }
+
+    private void AppendFrameGen(StringBuilder sb)
+    {
+        sb.AppendLine("Frame generation");
+        sb.AppendLine("----------------");
+        if (_frameGen.Count == 0)
+        {
+            sb.AppendLine("off");
+            sb.AppendLine();
+            return;
+        }
+        double ticksSeconds = _frameGen.Count / 2.0;
+        var methods = _frameGen.Select(t => $"{t.Method} {t.Multiplier}X").Distinct();
+        int paused = _frameGen.Count(t => t.Paused);
+        sb.AppendLine($"Method           {string.Join(", then ", methods)}");
+        sb.AppendLine($"Pairs generated  {_frameGen.Sum(t => t.Generated) / ticksSeconds,6:0.0} /s");
+        sb.AppendLine($"Pairs skipped    {_frameGen.Sum(t => t.Skipped),6}   (no GPU time left for them)");
+        sb.AppendLine($"Repeats          {_frameGen.Sum(t => t.Repeats) / ticksSeconds,6:0.0} /s   (source frames that repeat the previous picture)");
+        sb.AppendLine($"Paused           {100.0 * paused / _frameGen.Count,6:0}%  of the time");
+        sb.AppendLine($"Catch-ups        {_frameGen[^1].CatchUps - _frameGen[0].CatchUps,6}   (frames dropped to win back a refresh of delay)");
+        sb.AppendLine();
+        sb.AppendLine("                          min   median      p95      max   (ms)");
+        sb.AppendLine("                       ------   ------   ------   ------");
+        Row(sb, "GPU per pair", _frameGen.Where(t => t.GpuMs > 0).Select(t => (float)t.GpuMs).ToArray());
+        Row(sb, "added delay", _frameGen.Where(t => !t.Paused).Select(t => (float)t.DelayMs).ToArray());
+        sb.AppendLine();
     }
 
     private static string Describe(TraceContext context)
@@ -154,7 +203,30 @@ internal sealed class PerfTrace
             sb.AppendLine($"* Frames reach the screen every {Percentile(shownIntervals, 0.5):0.0} ms against a " +
                           $"{expectedInterval:0.0} ms refresh, so a refresh is being missed regularly.");
 
-        if (lag.Length > 0)
+        if (context.DisplayAdapter is { Length: > 0 } displayGpu)
+            sb.AppendLine($"* The preview is drawn on {context.Gpu} but this screen is plugged into {displayGpu}. " +
+                          "Windows copies every frame across, which adds delay and makes the pacing uneven. " +
+                          $"Choose {displayGpu} in Settings for the smoothest picture.");
+
+        if (_frameGen.Count > 0)
+        {
+            var delays = _frameGen.Where(t => !t.Paused).Select(t => (float)t.DelayMs).ToArray();
+            Array.Sort(delays);
+            if (delays.Length > 0)
+                sb.AppendLine($"* Frame generation shows every frame about {Percentile(delays, 0.5):0} ms later than with it off " +
+                              "(part of a source frame, the generation time and a small margin). The capture card's own delay is on top of this.");
+            int paused = _frameGen.Count(t => t.Paused);
+            if (paused > 0)
+                sb.AppendLine($"* Frame generation was paused {100.0 * paused / _frameGen.Count:0}% of the time: the graphics card " +
+                              "could not generate at the source's frame rate, so the real frames were shown alone.");
+            int skipped = _frameGen.Sum(t => t.Skipped), generated = _frameGen.Sum(t => t.Generated);
+            if (skipped > (skipped + generated) / 20)
+                sb.AppendLine($"* {skipped} pairs were skipped for lack of GPU time. Another app using the graphics card " +
+                              "(a game, a browser video) is the usual cause.");
+            if (_frameGen.Any(t => t.Method.Contains("light")))
+                sb.AppendLine("* RSFG switched to its light setting: this graphics card needs too long at full quality.");
+        }
+        else if (lag.Length > 0)
         {
             sb.AppendLine($"* Median added delay is {Percentile(lag, 0.5):0.0} ms, worst {Percentile(lag, 0.95):0.0} ms " +
                           "at the 95th percentile. The capture card's own delay is on top of this.");
