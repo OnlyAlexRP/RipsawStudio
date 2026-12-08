@@ -95,16 +95,21 @@ internal sealed class ControlPanel : Form
     private readonly FlatCheck _exclusive = new();
     private readonly FlatCheck _onTop = new();
     private readonly FlatCheck _autoStart = new();
+    private readonly FlatCheck _startWithWindows = new();
+    private readonly Label _startWithWindowsNote = new();
     private readonly FlatCheck _showStats = new();
     private readonly FlatCheck _micEnabled = new();
     private readonly FlatCheck _micMuted = new();
     private readonly FlatCheck _micMonitor = new();
     private readonly FlatCheck _micDucking = new();
+    private readonly FlatCheck _micTrack = new();
     private readonly FlatCheck _replayEnabled = new();
     private readonly FlatCheck _globalKeys = new();
 
     // Frame generation (Capture > Picture): one choice, Ripsaw works out the rest.
     private readonly FlatCombo _fgMode = new();
+    private readonly FlatCombo _fgMultiplier = new();
+    private readonly Segmented _fgRecordCap = new();
     private static readonly FrameGenMethod?[] FrameGenModes = { null, FrameGenMethod.Rsfg, FrameGenMethod.Vfg, FrameGenMethod.Fsr3 };
     private readonly Label _fgNote = new();
     private readonly Label _fgLive = new();
@@ -231,9 +236,9 @@ internal sealed class ControlPanel : Form
         _brightnessValue, _contrastValue, _saturationValue, _smoothingValue, _volumeValue, _micVolumeValue, _qualityValue,
         _audioBuffer, _audioRestart, _videoBitrate, _audioBitrate, _audioOffset, _micOffset, _keyframe,
         _replayBuffer, _replaySave, _recordsFolder, _replayFolder, _screenshotsFolder,
-        _vsync, _passthrough, _desktopAudio, _exclusive, _onTop, _autoStart, _showStats, _micEnabled, _micMuted,
-        _micMonitor, _micDucking, _replayEnabled, _globalKeys,
-        _fgMode, _fgNote, _fgLive,
+        _vsync, _passthrough, _desktopAudio, _exclusive, _onTop, _autoStart, _startWithWindows, _startWithWindowsNote, _showStats, _micEnabled, _micMuted,
+        _micMonitor, _micDucking, _micTrack, _replayEnabled, _globalKeys,
+        _fgMode, _fgMultiplier, _fgNote, _fgLive, _fgRecordCap,
         _startStop, _rescan, _meter, _micMeter,
         _liveStatus, _statusLine, _recordState, _replayState, _encoderNote, _containerNote, _updateStatus, _download, _library,
     }.Concat(_keyFields.Values);
@@ -247,7 +252,7 @@ internal sealed class ControlPanel : Form
             LoadShortcuts();
             ShortcutsChanged?.Invoke(this, displaced is null
                 ? ""
-                : Tr("{0} was on \"{1}\", it has been cleared there.",
+                : Tr("{0} was already used for \"{1}\": it has been removed there.",
                      ShortcutCatalog.Describe(keys), Tr(ShortcutCatalog.Definition(displaced.Value).Label)));
             SettingsTouched?.Invoke(this, EventArgs.Empty);
         };
@@ -267,16 +272,22 @@ internal sealed class ControlPanel : Form
         _vsync.Text = Tr("Wait for vsync");
         _fgMode.Items.Clear();
         foreach (var name in new[] { Tr("Disabled"), "RSFG", "NVIDIA VFG", "AMD FSR 3.1" }) _fgMode.Items.Add(name);
+        _fgMultiplier.Items.Clear();
+        _fgMultiplier.Items.Add(Tr("Automatic"));
+        for (int m = 2; m <= FrameGenCatalog.MaxMultiplier(FrameGenMethod.Rsfg); m += 2) _fgMultiplier.Items.Add($"{m}X");
+        _fgRecordCap.Items = new[] { Tr("60 FPS (recommended)"), Tr("Same as the preview") };
         _passthrough.Text = Tr("Play the game sound through the output");
         _desktopAudio.Text = Tr("Record the PC sound instead of the game sound");
         _exclusive.Text = Tr("Exclusive output, for the lowest delay");
         _onTop.Text = Tr("Keep the window on top");
         _autoStart.Text = Tr("Start the preview when the app opens");
+        _startWithWindows.Text = Tr("Open Ripsaw Studio when Windows starts");
         _showStats.Text = Tr("Show live stats over the picture");
         _micEnabled.Text = Tr("Mix a microphone into recordings and replays");
         _micMuted.Text = Tr("Mute the microphone");
         _micMonitor.Text = Tr("Hear yourself in the monitor");
         _micDucking.Text = Tr("Lower the game while you talk");
+        _micTrack.Text = Tr("Put the microphone on its own audio track");
         _replayEnabled.Text = Tr("Keep the last moments ready to save");
         _globalKeys.Text = Tr("Capture keys work while a game has focus");
 
@@ -395,11 +406,32 @@ internal sealed class ControlPanel : Form
             RefreshFrameGen();
             Raise(FrameGenChanged);
         };
+        _fgMultiplier.SelectedIndexChanged += (_, _) =>
+        {
+            if (_binding || _fgMultiplier.SelectedIndex < 0) return;
+            // Index 0 is Automatic, then 2X, 4X, 6X, 8X.
+            _settings.FrameGen.Multiplier = _fgMultiplier.SelectedIndex * 2;
+            RefreshFrameGen();
+            Raise(FrameGenChanged);
+        };
+        _fgRecordCap.SelectedIndexChanged += (_, _) =>
+        {
+            _settings.RecordFrameGenMaxFps = _fgRecordCap.SelectedIndex == 0 ? 60 : 0;
+            Raise(RecordingSettingsChanged);
+        };
         _passthrough.CheckedChanged += (_, _) => { _settings.AudioPassthrough = _passthrough.Checked; Raise(AudioSelectionChanged); };
         _desktopAudio.CheckedChanged += (_, _) => { _settings.RecordDesktopAudio = _desktopAudio.Checked; Raise(AudioSelectionChanged); };
         _exclusive.CheckedChanged += (_, _) => { _settings.AudioExclusive = _exclusive.Checked; Raise(AudioSelectionChanged); };
         _onTop.CheckedChanged += (_, _) => { _settings.AlwaysOnTop = _onTop.Checked; Raise(DisplayChanged); };
         _autoStart.CheckedChanged += (_, _) => { if (_binding) return; _settings.AutoStart = _autoStart.Checked; SettingsTouched?.Invoke(this, EventArgs.Empty); };
+        _startWithWindows.CheckedChanged += async (_, _) =>
+        {
+            if (_binding) return;
+            StartWithWindows.State state;
+            try { state = await StartWithWindows.SetAsync(_startWithWindows.Checked); }
+            catch { state = StartWithWindows.State.Off; }
+            ShowStartWithWindows(state);
+        };
         _showStats.CheckedChanged += (_, _) => { _settings.ShowStatusOverlay = _showStats.Checked; Raise(DisplayChanged); };
         _globalKeys.CheckedChanged += (_, _) =>
         {
@@ -413,6 +445,15 @@ internal sealed class ControlPanel : Form
         _micMonitor.CheckedChanged += (_, _) => { _settings.MicMonitor = _micMonitor.Checked; Raise(MicSettingsChanged); };
         _micMuted.CheckedChanged += (_, _) => { _settings.MicMuted = _micMuted.Checked; Raise(MicLevelChanged); };
         _micDucking.CheckedChanged += (_, _) => { _settings.MicDucking = _micDucking.Checked; Raise(MicLevelChanged); };
+        _micTrack.CheckedChanged += (_, _) =>
+        {
+            if (_binding) return;
+            _settings.SeparateMicTrack = _micTrack.Checked;
+            // Ducking would lower the game track for a voice that is no longer in it.
+            if (_micTrack.Checked && _micDucking.Checked) _micDucking.Checked = false;
+            _micDucking.Enabled = !_micTrack.Checked;
+            Raise(RecordingSettingsChanged);
+        };
         _replayEnabled.CheckedChanged += (_, _) => { _settings.ReplayEnabled = _replayEnabled.Checked; Raise(ReplaySettingsChanged); };
 
         _startStop.Click += (_, _) => StartStopClicked?.Invoke(this, EventArgs.Empty);
@@ -531,11 +572,14 @@ internal sealed class ControlPanel : Form
 
         s.Group("Frame generation");
         s.Row("Frame generation", _fgMode);
+        s.Row("Multiplier", _fgMultiplier);
         s.Text(_fgNote, minLines: 2);
-        s.Note("Adds frames between the real ones for smoother motion, in the preview, recordings and instant replay. Turning it on or off starts a new recording file and clears the replay buffer.");
-        s.Note("Turning it on adds latency: every frame reaches the screen later, by about one source frame plus the time the graphics card takes to generate. Leave it off for games where reaction time matters.");
+        s.Note("Automatic matches the screen's refresh rate. A higher multiplier only helps on a screen fast enough to show it.");
+        s.Note("Your choice is kept separately for each source frame rate, such as 30 FPS or 60 FPS.");
+        s.Note("Applies to the preview, recordings and instant replay. Changing it clears the replay, and starts a new file if a recording is running.");
+        s.Note("Adds latency: about one source frame, plus the time the graphics card takes to generate. Leave it off for games where reaction time matters.");
         s.Note("Playing a 30 FPS game (GTA VI, Switch games)? Pick a 30 Hz/FPS format in Capture > Source for the best result.");
-        s.Mono(_fgLive);
+        s.Mono(_fgLive, 4);
         s.Finish();
     }
 
@@ -554,7 +598,7 @@ internal sealed class ControlPanel : Form
         s.Row("Buffer", _audioBuffer, 96, "ms");
         s.Toggle(_exclusive);
         s.Row("Restart every", _audioRestart, 96, "minutes (0 = never)");
-        s.Note("Some cards drift out of sync over hours. A scheduled restart pulls them back.");
+        s.Note("With some cards the sound slowly drifts away from the picture over hours. Restarting it regularly brings it back in sync.");
         s.Note("What ends up in recordings is set under Recording > Audio.");
         s.Finish();
     }
@@ -578,6 +622,10 @@ internal sealed class ControlPanel : Form
         s.Text(_containerNote);
         s.Row("Recordings", _recordsFolder);
         s.Row("Screenshots", _screenshotsFolder);
+
+        s.Group("Frame generation");
+        s.Row("Recorded frame rate", _fgRecordCap);
+        s.Note("60 FPS imports without trouble into any editing software. The preview always shows every generated frame.");
         s.Finish();
     }
 
@@ -587,7 +635,7 @@ internal sealed class ControlPanel : Form
         var s = NewSheet(Page.RecordAudio);
         s.Group("Recorded sound", ("Reset audio", ResetRecordAudio));
         s.Toggle(_desktopAudio);
-        s.Note("Records everything the output plays, voice chat included. The game is only in it while its sound plays through the output.");
+        s.Note("Records everything the audio output plays (Capture > Sound), voice chat included. The game is only in it if \"Play the game sound through the output\" is on.");
         s.Row("Audio bitrate", _audioBitrate, 96, "kbps");
         s.Row("A/V offset", _audioOffset, 96, "ms, positive delays the sound");
 
@@ -599,6 +647,8 @@ internal sealed class ControlPanel : Form
         s.Toggle(_micMuted);
         s.Toggle(_micMonitor);
         s.Toggle(_micDucking);
+        s.Toggle(_micTrack);
+        s.Note("Your voice can then be adjusted on its own, in Edit or in your editing software. Discord and most players only play the game track: to share a clip with your voice, render it from Edit. \"Lower the game while you talk\" is turned off.");
         s.Row("Delay", _micOffset, 96, "ms");
         s.Note("Delays your voice to line up with the game when the card adds latency.");
         s.Finish();
@@ -613,8 +663,7 @@ internal sealed class ControlPanel : Form
         s.Group("Length");
         s.Row("Keep", _replayBuffer, 96, "seconds");
         s.Row("Save", _replaySave, 96, "seconds of it");
-        s.Note("While the preview runs, short pieces are written to a temporary folder and the oldest are dropped. " +
-               "Saving joins the last ones without re-encoding, so it takes a moment.");
+        s.Note("While the preview runs, the last moments are kept on disk in a temporary folder. Saving is almost instant: nothing is encoded again.");
 
         s.Group("Where");
         s.Row("Folder", _replayFolder);
@@ -645,7 +694,7 @@ internal sealed class ControlPanel : Form
         foreach (var d in ShortcutCatalog.All.Where(d => d.IsRecording))
             s.KeyRow(d.Label, _keyFields[(d.Action, ShortcutSlot.Primary)], _keyFields[(d.Action, ShortcutSlot.Alternate)]);
         s.Toggle(_globalKeys);
-        s.Note("Windows reserves these keys for Ripsaw Studio while it runs, so they also fire from inside a game.");
+        s.Note("Windows then reserves them for Ripsaw Studio: while it runs, other apps no longer receive them.");
 
         s.Group("Window and sound");
         foreach (var d in ShortcutCatalog.All.Where(d => !d.IsRecording))
@@ -659,11 +708,14 @@ internal sealed class ControlPanel : Form
         s.Group("Language");
         s.Row("Interface", _language);
         s.Note("Automatic follows the language of Windows, and uses English when that language is not in the list.");
+        if (Loc.FontFace != Theme.CjkFace) s.Note("Chinese and Japanese use their own font, fully applied after Ripsaw Studio restarts.");
 
         s.Group("Window");
         s.Toggle(_onTop);
         s.Toggle(_autoStart);
         s.Toggle(_showStats);
+        s.Toggle(_startWithWindows);
+        s.Text(_startWithWindowsNote, minLines: 1);
 
         s.Group("Troubleshooting");
         var diagnostics = new FlatButton { Glyph = UiIcon.Download, Text = Tr("Save a report") };
@@ -702,8 +754,7 @@ internal sealed class ControlPanel : Form
         s.Group("Ripsaw Studio");
         s.Text(new Label
         {
-            Text = Tr("A lightweight capture app for any capture card. The feed reaches the screen the moment it " +
-                      "arrives, and recording and instant replay are built in, with nothing sitting in between."),
+            Text = Tr("A lightweight capture app for any capture card: the picture shows the moment it arrives, with recording and instant replay built in."),
         }, Theme.Body, Theme.TextDim);
         var website = new FlatButton { Glyph = UiIcon.Info, Text = Tr("Website") };
         website.Click += (_, _) => OpenLink("https://onlyalexrp.itch.io/ripsaw-studio");
@@ -725,7 +776,7 @@ internal sealed class ControlPanel : Form
 
     private static void OpenLink(string url)
     {
-        try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(url) { UseShellExecute = true }); }
+        try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(url) { UseShellExecute = true })?.Dispose(); }
         catch { /* no browser registered - nothing useful to do about it here */ }
     }
 
@@ -944,7 +995,9 @@ internal sealed class ControlPanel : Form
         _settings.MicMonitor = d.MicMonitor;
         _settings.MicOffsetMs = d.MicOffsetMs;
         _settings.MicDucking = d.MicDucking;
+        _settings.SeparateMicTrack = d.SeparateMicTrack;
         LoadFromSettings();
+        RecordingSettingsChanged?.Invoke(this, EventArgs.Empty);
         MicSettingsChanged?.Invoke(this, EventArgs.Empty);
         SettingsTouched?.Invoke(this, EventArgs.Empty);
     }
@@ -959,6 +1012,7 @@ internal sealed class ControlPanel : Form
         _settings.RateControl = d.RateControl;
         _settings.Quality = d.Quality;
         _settings.KeyframeSeconds = d.KeyframeSeconds;
+        _settings.RecordFrameGenMaxFps = d.RecordFrameGenMaxFps;
         LoadFromSettings();
         RecordingSettingsChanged?.Invoke(this, EventArgs.Empty);
         SettingsTouched?.Invoke(this, EventArgs.Empty);
@@ -999,6 +1053,24 @@ internal sealed class ControlPanel : Form
         LoadFromSettings();
         ProfileChanged?.Invoke(this, EventArgs.Empty);
         SettingsTouched?.Invoke(this, EventArgs.Empty);
+    }
+
+    /// <summary>Windows owns this setting, so the box shows what Windows says rather than a saved value.</summary>
+    private async Task LoadStartWithWindows()
+    {
+        try { ShowStartWithWindows(await StartWithWindows.GetAsync()); }
+        catch { ShowStartWithWindows(StartWithWindows.State.Off); }
+    }
+
+    private void ShowStartWithWindows(StartWithWindows.State state)
+    {
+        bool wasBinding = _binding;
+        _binding = true;
+        _startWithWindows.Checked = state == StartWithWindows.State.On;
+        _binding = wasBinding;
+        _startWithWindowsNote.Text = state == StartWithWindows.State.TurnedOffInWindows
+            ? Tr("Turned off in Windows (Settings > Apps > Startup): turn it back on there.")
+            : "";
     }
 
     /// <summary>
@@ -1077,17 +1149,22 @@ internal sealed class ControlPanel : Form
         _vsync.Checked = _settings.VSync;
         _fgMode.SelectedIndex = _settings.FrameGen.Enabled
             ? Math.Max(1, Array.IndexOf(FrameGenModes, (FrameGenMethod?)_settings.FrameGen.Method)) : 0;
+        _fgMultiplier.SelectedIndex = Math.Clamp(_settings.FrameGen.Multiplier / 2, 0, _fgMultiplier.Items.Count - 1);
+        _fgRecordCap.SetSelectedSilently(_settings.RecordFrameGenMaxFps > 0 ? 0 : 1);
         RefreshFrameGen();
         _passthrough.Checked = _settings.AudioPassthrough;
         _desktopAudio.Checked = _settings.RecordDesktopAudio;
         _exclusive.Checked = _settings.AudioExclusive;
         _onTop.Checked = _settings.AlwaysOnTop;
         _autoStart.Checked = _settings.AutoStart;
+        _ = LoadStartWithWindows();
         _showStats.Checked = _settings.ShowStatusOverlay;
         _micEnabled.Checked = _settings.MicEnabled;
         _micMuted.Checked = _settings.MicMuted;
         _micMonitor.Checked = _settings.MicMonitor;
-        _micDucking.Checked = _settings.MicDucking;
+        _micDucking.Checked = _settings.MicDucking && !_settings.SeparateMicTrack;
+        _micTrack.Checked = _settings.SeparateMicTrack;
+        _micDucking.Enabled = !_settings.SeparateMicTrack;
         _replayEnabled.Checked = _settings.ReplayEnabled;
         _globalKeys.Checked = _settings.GlobalShortcuts;
 
@@ -1307,6 +1384,8 @@ internal sealed class ControlPanel : Form
     private void RefreshFrameGen()
     {
         var fg = _settings.FrameGen;
+        // FSR only does 2X.
+        _fgMultiplier.Enabled = fg.Enabled && fg.Method != FrameGenMethod.Fsr3;
         if (!fg.Enabled)
         {
             _fgNote.Text = Tr("Smoother motion for 30 and 60 FPS games. Unsure? Pick RSFG: it runs on every graphics card.");

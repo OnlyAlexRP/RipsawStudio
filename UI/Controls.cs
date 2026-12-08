@@ -613,7 +613,12 @@ internal sealed class FlatButton : Button
         set { _role = value; Invalidate(); }
     }
 
-    public Icon Glyph { get; set; } = Icon.None;
+    private Icon _glyph = Icon.None;
+    public Icon Glyph
+    {
+        get => _glyph;
+        set { if (_glyph == value) return; _glyph = value; Invalidate(); }
+    }
 
     public FlatButton()
     {

@@ -86,6 +86,8 @@ public sealed class AppSettings
     public int MicOffsetMs { get; set; }
     /// <summary>Duck the game audio while the mic hears you talking, like Discord's voice ducking.</summary>
     public bool MicDucking { get; set; }
+    /// <summary>The mic goes on its own audio track instead of into the game sound. Ducking is off then.</summary>
+    public bool SeparateMicTrack { get; set; } = true;
 
     // ---- instant replay ---------------------------------------------------------------
     /// <summary>Whether the rolling buffer runs while the preview is live.</summary>
@@ -141,6 +143,13 @@ public sealed class AppSettings
 
     // ---- frame generation (the machine's GPU decides what runs, so not part of a profile) ----
     public RipsawStudio.Render.FrameGen.FrameGenSettings FrameGen { get; set; } = new();
+    /// <summary>
+    /// The frame generation choice last used with each source rate (rounded fps): a 30 fps format
+    /// and a 60 fps one usually want different settings. <see cref="FrameGen"/> is the live one.
+    /// </summary>
+    public Dictionary<int, RipsawStudio.Render.FrameGen.FrameGenSettings> FrameGenByRate { get; set; } = new();
+    /// <summary>See <see cref="RecordSettings.FrameGenMaxFps"/>: 60, or 0 for no cap.</summary>
+    public int RecordFrameGenMaxFps { get; set; } = 60;
     public int KeyframeSeconds { get; set; } = 2;
 
     /// <summary>
@@ -150,15 +159,16 @@ public sealed class AppSettings
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public bool? HardwareEncoder { get; set; }
 
-    /// <summary>The newest version the user has already been told about, so it is said once.</summary>
-    public string? NotifiedUpdate { get; set; }
 
-    /// <summary>Whether the settings panel was open when the app last closed.</summary>
-    public bool PanelOpen { get; set; } = true;
     public bool ShowStatusOverlay { get; set; }
 
     public int WindowWidth { get; set; } = 1280;
     public int WindowHeight { get; set; } = 800;
+
+    /// <summary>The clip player and editor's last width and picture height (0 = default), and whether it was maximised.</summary>
+    public int ClipWidth { get; set; }
+    public int ClipPictureHeight { get; set; }
+    public bool ClipMaximized { get; set; }
 
     // ---- profiles ----------------------------------------------------------------------
     public List<ProfileData> Profiles { get; set; } = new();
@@ -177,6 +187,9 @@ public sealed class AppSettings
 
     /// <summary>"auto" follows Windows, otherwise a code from <see cref="Loc.Languages"/>.</summary>
     public string Language { get; set; } = Loc.Auto;
+
+    /// <summary>The last version whose "what's new" cards were shown (major.minor), null before 1.8.</summary>
+    public string? LastSeenVersion { get; set; }
 
     /// <summary>Full paths of the captures starred on the Captures page.</summary>
     public List<string> FavoriteCaptures { get; set; } = new();
@@ -212,6 +225,7 @@ public sealed class AppSettings
         MicMonitor = d.MicMonitor;
         MicOffsetMs = d.MicOffsetMs;
         MicDucking = d.MicDucking;
+        SeparateMicTrack = d.SeparateMicTrack;
 
         ReplayEnabled = d.ReplayEnabled;
         ReplayBufferSeconds = d.ReplayBufferSeconds;
@@ -237,6 +251,7 @@ public sealed class AppSettings
         RateControl = d.RateControl;
         Quality = d.Quality;
         KeyframeSeconds = d.KeyframeSeconds;
+        RecordFrameGenMaxFps = d.RecordFrameGenMaxFps;
 
         AlwaysOnTop = d.AlwaysOnTop;
         AutoStart = d.AutoStart;
@@ -257,6 +272,8 @@ public sealed class AppSettings
         Quality = Quality,
         KeyframeSeconds = KeyframeSeconds,
         FullRangeSource = Range == RangeMode.Compress,
+        FrameGenMaxFps = RecordFrameGenMaxFps,
+        SeparateMicTrack = SeparateMicTrack && MicEnabled,
     };
 
     public PictureSettings ToPicture() => new()
@@ -388,9 +405,13 @@ public sealed class AppSettings
         AppSettings settings;
         try
         {
-            settings = File.Exists(SettingsPath)
-                ? JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(SettingsPath), Options) ?? new AppSettings()
-                : new AppSettings();
+            string? json = File.Exists(SettingsPath) ? File.ReadAllText(SettingsPath) : null;
+            settings = json is null ? new AppSettings() : JsonSerializer.Deserialize<AppSettings>(json, Options) ?? new AppSettings();
+            // The separate mic track became the default in 1.8 and turns ducking off. Someone
+            // who already had ducking on keeps it, and the mic mixed in, until they choose.
+            if (json is not null && !json.Contains("\"SeparateMicTrack\"") && settings.MicDucking) settings.SeparateMicTrack = false;
+            // A first install has nothing new to show: everything is new.
+            if (json is null) settings.LastSeenVersion = UI.WhatsNewForm.CurrentVersion;
         }
         catch
         {

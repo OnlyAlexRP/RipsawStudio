@@ -5,7 +5,7 @@ namespace RipsawStudio.UI;
 internal enum Icon
 {
     None, Record, Info, Refresh, Download, Stopwatch, Folder,
-    Camera, Stop, Play, Chip, Rewind, Trash, Star, StarFilled, Check, Pencil, Cross,
+    Camera, Stop, Play, Pause, Scissors, Chip, Rewind, Trash, Star, StarFilled, Check, Pencil, Cross,
 }
 
 /// <summary>
@@ -91,6 +91,11 @@ internal static class Icons
             case Icon.Stop:
                 using (var path = FlatButton.Rounded(Rectangle.Round(r), 2))
                     g.FillPath(brush, path);
+                break;
+
+            case Icon.Pause:
+                g.FillRectangle(brush, r.X + r.Width * 0.12f, r.Y, r.Width * 0.28f, r.Height);
+                g.FillRectangle(brush, r.X + r.Width * 0.6f, r.Y, r.Width * 0.28f, r.Height);
                 break;
 
             case Icon.Play:
@@ -181,6 +186,13 @@ internal static class Icons
                     new PointF(r.X + r.Width * 0.4f, r.Y + r.Height * 0.8f),
                     new PointF(r.Right - r.Width * 0.08f, r.Y + r.Height * 0.2f),
                 });
+                break;
+
+            case Icon.Scissors:
+                g.DrawEllipse(pen, r.X, r.Bottom - r.Height * 0.36f, r.Width * 0.34f, r.Height * 0.34f);
+                g.DrawEllipse(pen, r.Right - r.Width * 0.34f, r.Bottom - r.Height * 0.36f, r.Width * 0.34f, r.Height * 0.34f);
+                g.DrawLine(pen, r.X + r.Width * 0.27f, r.Bottom - r.Height * 0.33f, r.Right - r.Width * 0.12f, r.Y);
+                g.DrawLine(pen, r.Right - r.Width * 0.27f, r.Bottom - r.Height * 0.33f, r.X + r.Width * 0.12f, r.Y);
                 break;
 
             case Icon.Pencil:

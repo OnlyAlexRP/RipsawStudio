@@ -215,14 +215,15 @@ internal sealed class ToastOverlay : Overlay
 
     public ToastOverlay() => Size = new Size(200, PillHeight);
 
-    public void Show(string message, bool isError)
+    /// <param name="stay">Stays up until hidden, instead of going after a few seconds.</param>
+    public void Show(string message, bool isError, bool stay = false)
     {
         _message = message;
         _isError = isError;
         // Text box is inset 33 left and 18 right in Draw, plus slack for MeasureString's rounding.
         int width = (int)Math.Ceiling(Measure(message, Theme.Body).Width) + 33 + 18 + 10;
         Size = new Size(Math.Clamp(width, 140, Math.Max(140, MaxWidth)), PillHeight);
-        Flash(isError ? 8000 : 3500);
+        Flash(stay ? 0 : isError ? 8000 : 3500);
     }
 
     protected override void Draw(Graphics g)
@@ -238,6 +239,47 @@ internal sealed class ToastOverlay : Overlay
             FormatFlags = StringFormatFlags.NoWrap,
         };
         g.DrawString(_message, Theme.Body, brush, new RectangleF(33, 0, Width - 33 - 18, Height), format);
+    }
+}
+
+/// <summary>
+/// "Esc opens the menu", top left, after an update. Clicks go through it; it stays dimmed while
+/// the what's-new window is up, then shows in full for a few seconds.
+/// </summary>
+internal sealed class MenuHintOverlay : Overlay
+{
+    private const int PillHeight = 38, KeyLeft = 14, KeyPad = 8, Gap = 10;
+    private const byte DimAlpha = 90;
+    private string _key = "";
+    private int _keyWidth;
+
+    public MenuHintOverlay() => Size = new Size(200, PillHeight);
+
+    public void Show(string key, bool dimmed)
+    {
+        _key = key;
+        _keyWidth = (int)Math.Ceiling(Measure(key, Theme.BodyBold).Width) + KeyPad * 2;
+        int width = KeyLeft + _keyWidth + Gap + (int)Math.Ceiling(Measure(Tr("opens the menu"), Theme.Body).Width) + 18;
+        Size = new Size(width, PillHeight);
+        Alpha = dimmed ? DimAlpha : (byte)255;
+        Flash(dimmed ? 0 : 8000);
+    }
+
+    protected override void Draw(Graphics g)
+    {
+        FillGlass(g, Height / 2);
+        var cap = new Rectangle(KeyLeft, 8, _keyWidth, Height - 16);
+        using (var path = FlatButton.Rounded(cap, 4))
+        {
+            using (var fill = new SolidBrush(Theme.Field)) g.FillPath(fill, path);
+            using var edge = new Pen(Theme.FieldBorder);
+            g.DrawPath(edge, path);
+        }
+        using var center = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
+        using (var text = new SolidBrush(Theme.Text)) g.DrawString(_key, Theme.BodyBold, text, cap, center);
+        using var left = new StringFormat { LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap };
+        using var dim = new SolidBrush(Theme.TextDim);
+        g.DrawString(Tr("opens the menu"), Theme.Body, dim, new RectangleF(cap.Right + Gap, 0, Width - cap.Right - Gap, Height), left);
     }
 }
 

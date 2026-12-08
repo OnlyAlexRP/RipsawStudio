@@ -45,6 +45,23 @@ public static class UpdateChecker
     [System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
     private static extern int GetCurrentPackageFullName(ref int length, System.Text.StringBuilder? name);
 
+    /// <summary>
+    /// Store install: whether the Microsoft Store has a newer package of the app. This is the
+    /// Store's own update API, the one its rules expect; it never shows anything. Never throws.
+    /// </summary>
+    public static async Task<bool> StoreUpdateAvailableAsync()
+    {
+        try
+        {
+            var updates = await Windows.Services.Store.StoreContext.GetDefault().GetAppAndOptionalStorePackageUpdatesAsync();
+            return updates.Count > 0;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
     public static async Task<UpdateCheckResult> CheckAsync()
     {
         try
@@ -98,7 +115,7 @@ public static class UpdateChecker
     {
         try
         {
-            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(ReleasesPage) { UseShellExecute = true });
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(ReleasesPage) { UseShellExecute = true })?.Dispose();
         }
         catch { }
     }

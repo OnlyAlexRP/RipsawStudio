@@ -37,6 +37,9 @@ internal sealed class CaptureToast : Overlay
     /// <summary>Bumped on every Show so a thumbnail that arrives late for a previous capture is dropped.</summary>
     private int _generation;
 
+    /// <summary>Plays a video capture in Ripsaw's own player. Screenshots, or no handler, open in Windows' default app.</summary>
+    public Action<string>? OpenVideo { get; set; }
+
     /// <summary>Where the card rests, in screen coordinates. Set by MainForm's layout.</summary>
     private Point _anchor;
 
@@ -166,9 +169,10 @@ internal sealed class CaptureToast : Overlay
         string path = _path;
         Finish();
         if (path.Length == 0) return;
+        if (_kind != RecentKind.Screenshot && OpenVideo is not null) { OpenVideo(path); return; }
         try
         {
-            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(path) { UseShellExecute = true });
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(path) { UseShellExecute = true })?.Dispose();
         }
         catch { }
     }

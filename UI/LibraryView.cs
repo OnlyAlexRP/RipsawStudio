@@ -4,6 +4,8 @@ using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.Drawing.Text;
 using Microsoft.VisualBasic.FileIO;
+using RipsawStudio.Interop;
+using RipsawStudio.Record;
 
 namespace RipsawStudio.UI;
 
@@ -69,10 +71,15 @@ internal static class CaptureTile
 /// </summary>
 internal sealed class LibraryView : Control
 {
-    private enum Filter { All, Recordings, Replays, Screenshots, Favourites }
-    private enum Part { None, Tile, Check, Star, Name }
+    private enum Filter { All, Recordings, Replays, Screenshots, Renders, Favourites }
+    private enum Part { None, Tile, Check, Star, Edit, Name }
 
-    private sealed record Item(string Path, string Name, DateTime Time, long Size, RecentKind Kind);
+    private sealed record Item(string Path, string Name, DateTime Time, long Size, RecentKind Kind)
+    {
+        /// <summary>Made by the editor: it sits in a Renders folder.</summary>
+        public bool Rendered { get; } = System.IO.Path.GetFileName(System.IO.Path.GetDirectoryName(Path))?
+            .Equals(ClipExporter.RendersFolder, StringComparison.OrdinalIgnoreCase) == true;
+    }
 
     private const int PadX = 36;
     private const int HeaderHeight = 108;
@@ -107,6 +114,8 @@ internal sealed class LibraryView : Control
 
     private readonly Dictionary<string, Bitmap> _tiles = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, byte> _pending = new(StringComparer.OrdinalIgnoreCase);
+    // Read on the thumbnail threads, drawn under each video's name.
+    private readonly ConcurrentDictionary<string, double> _frameRates = new(StringComparer.OrdinalIgnoreCase);
     private Size _tileSizeRendered;
 
     private float[] _scale = Array.Empty<float>();
@@ -165,7 +174,7 @@ internal sealed class LibraryView : Control
     public void ApplyTexts()
     {
         int filter = Math.Max(0, _filter.SelectedIndex);
-        _filter.Items = new[] { Tr("All"), Tr("Recordings"), Tr("Replays"), Tr("Screenshots"), Tr("Favourites") };
+        _filter.Items = new[] { Tr("All"), Tr("Recordings"), Tr("Replays"), Tr("Screenshots"), Tr("Renders"), Tr("Favourites") };
         _filter.SetSelectedSilently(filter);
         _refresh.Text = Tr("Refresh");
         _openFolder.Text = Tr("Open folder");
@@ -186,6 +195,9 @@ internal sealed class LibraryView : Control
         var folders = new[] { _settings.RecordsFolder, _settings.ReplayFolder, _settings.ScreenshotsFolder }
             .Where(f => !string.IsNullOrWhiteSpace(f))
             .Select(FullPath)
+            .Concat(new[] { _settings.RecordsFolder, _settings.ReplayFolder }
+                .Where(f => !string.IsNullOrWhiteSpace(f))
+                .Select(f => Path.Combine(FullPath(f), ClipExporter.RendersFolder)))
             .Distinct(StringComparer.OrdinalIgnoreCase);
         string replayFolder = FullPath(_settings.ReplayFolder);
         bool replayHasOwnFolder = !string.Equals(replayFolder, FullPath(_settings.RecordsFolder), StringComparison.OrdinalIgnoreCase);
@@ -240,7 +252,10 @@ internal sealed class LibraryView : Control
         if (file.Extension.Equals(".png", StringComparison.OrdinalIgnoreCase)) return RecentKind.Screenshot;
         if (file.Name.StartsWith("Replay_", StringComparison.OrdinalIgnoreCase)) return RecentKind.Replay;
         if (file.Name.StartsWith("Capture_", StringComparison.OrdinalIgnoreCase)) return RecentKind.Recording;
-        if (replayFolder is not null && string.Equals(FullPath(file.DirectoryName ?? ""), replayFolder, StringComparison.OrdinalIgnoreCase))
+        string folder = FullPath(file.DirectoryName ?? "");
+        // A render sits in a Renders folder under the one its capture came from.
+        if (Path.GetFileName(folder).Equals(ClipExporter.RendersFolder, StringComparison.OrdinalIgnoreCase)) folder = FullPath(Path.GetDirectoryName(folder) ?? folder);
+        if (replayFolder is not null && string.Equals(folder, replayFolder, StringComparison.OrdinalIgnoreCase))
             return RecentKind.Replay;
         return RecentKind.Recording;
     }
@@ -250,9 +265,10 @@ internal sealed class LibraryView : Control
         var filter = (Filter)Math.Max(0, _filter.SelectedIndex);
         _items = _all.Where(i => filter switch
         {
-            Filter.Recordings => i.Kind == RecentKind.Recording,
-            Filter.Replays => i.Kind == RecentKind.Replay,
+            Filter.Recordings => i.Kind == RecentKind.Recording && !i.Rendered,
+            Filter.Replays => i.Kind == RecentKind.Replay && !i.Rendered,
             Filter.Screenshots => i.Kind == RecentKind.Screenshot,
+            Filter.Renders => i.Rendered,
             Filter.Favourites => _favourites.Contains(i.Path),
             _ => true,
         }).ToArray();
@@ -301,6 +317,8 @@ internal sealed class LibraryView : Control
 
     private static Rectangle CheckRect(Rectangle tile) => new(tile.X + 8, tile.Y + 8, Knob, Knob);
     private static Rectangle StarRect(Rectangle tile) => new(tile.Right - 8 - Knob, tile.Y + 8, Knob, Knob);
+    /// <summary>Scissors on a hovered video tile, left of the star: the way into the editor.</summary>
+    private static Rectangle EditRect(Rectangle tile) => new(tile.Right - 14 - 2 * Knob, tile.Y + 8, Knob, Knob);
 
     /// <summary>The file name and the pencil after it - the area that renames on click.</summary>
     private Rectangle NameRect(int index)
@@ -332,7 +350,7 @@ internal sealed class LibraryView : Control
     {
         const int h = 34;
         int right = Width - PadX;
-        _filter.SetBounds(PadX, 62, Math.Min(GridWidth / 2 + 120, 560), 32);
+        _filter.SetBounds(PadX, 62, Math.Min(GridWidth / 2 + 120, 660), 32);
 
         // One row of actions at a time: the selection's when there is one, the page's otherwise.
         bool selecting = _selected.Count > 0;
@@ -491,6 +509,14 @@ internal sealed class LibraryView : Control
                 Icons.Draw(g, Icon.Check, RectangleF.Inflate(check, -6.5f, -6.5f), Color.White, 2f);
         }
 
+        if (hovered && item.Kind != RecentKind.Screenshot)
+        {
+            var scissors = EditRect(rect);
+            bool hot = _hoveredPart == Part.Edit;
+            using (var fill = new SolidBrush(Color.FromArgb(hot ? 200 : 140, 0, 0, 0))) g.FillEllipse(fill, scissors);
+            Icons.Draw(g, Icon.Scissors, RectangleF.Inflate(scissors, -6f, -6f), Color.White, 1.4f);
+        }
+
         if (favourite || hovered)
         {
             var star = StarRect(rect);
@@ -529,7 +555,8 @@ internal sealed class LibraryView : Control
                 new RectangleF(nameRect.X + 5, nameRect.Y, nameRect.Width - (nameHot ? 29 : 6), nameRect.Height), OneLine);
         }
         using (var dim = new SolidBrush(Color.FromArgb(205, 210, 216)))
-            g.DrawString($"{item.Time:g}   {FormatBytes(item.Size)}", Theme.Small, dim,
+            g.DrawString($"{item.Time:g}   {FormatBytes(item.Size)}" +
+                         (_frameRates.TryGetValue(item.Path, out double fps) && fps > 0 ? $"   {Math.Round(fps):0} FPS" : ""), Theme.Small, dim,
                 new RectangleF(rect.X + 29, rect.Bottom - 22, rect.Width - 38, 16), OneLine);
     }
 
@@ -548,6 +575,8 @@ internal sealed class LibraryView : Control
             Bitmap? tile = null;
             using (var thumb = ShellThumbnails.Load(path, Math.Max(64, Math.Max(size.Width, size.Height) * 3 / 2)))
                 if (thumb is not null) tile = RenderTile(thumb, size);
+            if (!path.EndsWith(".png", StringComparison.OrdinalIgnoreCase) && !_frameRates.ContainsKey(path))
+                _frameRates[path] = ReadFrameRate(path);
             try
             {
                 BeginInvoke(() =>
@@ -568,6 +597,27 @@ internal sealed class LibraryView : Control
                 tile?.Dispose();
             }
         });
+    }
+
+    /// <summary>A video's frame rate as Media Foundation reads it from the file, 0 when it cannot tell.</summary>
+    private static double ReadFrameRate(string path)
+    {
+        try
+        {
+            if (Mf.MFCreateSourceReaderFromURL(path, null, out var reader) < 0 || reader is null) return 0;
+            try
+            {
+                if (reader.GetCurrentMediaType(Mf.FIRST_VIDEO_STREAM, out var type) < 0 || type is null) return 0;
+                try
+                {
+                    var (num, den) = MfHelpers.Unpack(MfHelpers.GetU64(type, Mf.MF_MT_FRAME_RATE));
+                    return den == 0 ? 0 : (double)num / den;
+                }
+                finally { MfHelpers.Release(type); }
+            }
+            finally { MfHelpers.Release(reader); }
+        }
+        catch { return 0; }
     }
 
     /// <summary>The thumbnail cropped to the tile, with rounded corners and the shade the caption sits on, baked in.</summary>
@@ -630,6 +680,7 @@ internal sealed class LibraryView : Control
             if (!rect.Contains(point)) continue;
             if (Inflated(CheckRect(rect)).Contains(point)) return (i, Part.Check);
             if (Inflated(StarRect(rect)).Contains(point)) return (i, Part.Star);
+            if (_items[i].Kind != RecentKind.Screenshot && Inflated(EditRect(rect)).Contains(point)) return (i, Part.Edit);
             if (NameRect(i).Contains(point)) return (i, Part.Name);
             return (i, Part.Tile);
         }
@@ -649,6 +700,7 @@ internal sealed class LibraryView : Control
         _hoveredPart = part;
         Cursor = part == Part.Name ? Cursors.IBeam : hit >= 0 ? Cursors.Hand : Cursors.Default;
         if (part == Part.Name) _tip.SetToolTip(this, Tr("Click to rename"));
+        else if (part == Part.Edit) _tip.SetToolTip(this, Tr("Edit"));
         else if (tileChanged)
             _tip.SetToolTip(this, hit >= 0 ? $"{_items[hit].Name}\n{_items[hit].Time:g}   {FormatBytes(_items[hit].Size)}" : null);
         InvalidateTile(previous);
@@ -694,6 +746,7 @@ internal sealed class LibraryView : Control
         bool modified = ModifierKeys.HasFlag(Keys.Shift) || ModifierKeys.HasFlag(Keys.Control);
         if (part == Part.Name && !modified) { StartRename(item); return; }
         if (part == Part.Star) { ToggleFavourite(new List<Item> { item }); return; }
+        if (part == Part.Edit && !modified) { Edit(item); return; }
         if (ModifierKeys.HasFlag(Keys.Shift) && _anchor >= 0) { SelectRange(_anchor, hit); return; }
         if (part == Part.Check || ModifierKeys.HasFlag(Keys.Control) || _selected.Count > 0) { ToggleSelected(hit); return; }
         Open(item);
@@ -868,16 +921,37 @@ internal sealed class LibraryView : Control
 
     // ---- other actions ------------------------------------------------------------------------
 
+    /// <summary>Videos play in Ripsaw's own player, where they can be cut; screenshots open in Windows' viewer.</summary>
     private void Open(Item item)
     {
-        try { Process.Start(new ProcessStartInfo(item.Path) { UseShellExecute = true }); }
+        if (item.Kind == RecentKind.Screenshot) OpenExternally(item);
+        else Play(item, false);
+    }
+
+    private void OpenExternally(Item item)
+    {
+        try { Process.Start(new ProcessStartInfo(item.Path) { UseShellExecute = true })?.Dispose(); }
         catch { /* moved or deleted since the grid was built */ }
     }
 
     private static void ShowInFolder(Item item)
     {
-        try { Process.Start("explorer.exe", $"/select,\"{item.Path}\""); }
+        try { Process.Start("explorer.exe", $"/select,\"{item.Path}\"")?.Dispose(); }
         catch { }
+    }
+
+    private void Edit(Item item) => Play(item, true);
+
+    private async void Play(Item item, bool editing)
+    {
+        try
+        {
+            await ClipEditor.Open(item.Path, _settings, FindForm(), saved => { DropTile(saved); _frameRates.TryRemove(saved, out _); Reload(); }, editing);
+        }
+        catch (Exception ex)
+        {
+            _tip.Show(Tr("This clip cannot be edited: {0}", ex.Message), this, PointToClient(Cursor.Position), 4000);
+        }
     }
 
     private void ToggleFavourite(List<Item> items)
@@ -936,6 +1010,11 @@ internal sealed class LibraryView : Control
         {
             var only = items[0];
             menu.Items.Add(Tr("Open"), null, (_, _) => Open(only));
+            if (only.Kind != RecentKind.Screenshot)
+            {
+                menu.Items.Add(Tr("Edit"), null, (_, _) => Edit(only));
+                menu.Items.Add(Tr("Open with the default app"), null, (_, _) => OpenExternally(only));
+            }
             menu.Items.Add(Tr("Show in folder"), null, (_, _) => ShowInFolder(only));
             menu.Items.Add(new ToolStripSeparator());
         }
@@ -945,6 +1024,7 @@ internal sealed class LibraryView : Control
             menu.Items.Add(new ToolStripMenuItem(Tr("Rename"), null, (_, _) => StartRename(items[0])) { ShortcutKeyDisplayString = "F2" });
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add(new ToolStripMenuItem(Tr("Delete"), null, (_, _) => Delete(items)) { ShortcutKeyDisplayString = Tr("Del") });
+        // A new menu per right-click: dispose it once closed, after its item's click has run.
         menu.Closed += (_, _) => BeginInvoke(menu.Dispose);
         menu.Show(this, at);
     }

@@ -2,7 +2,9 @@
 
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
-    <TargetFramework>net8.0-windows</TargetFramework>
+    <!-- The Windows SDK projection is for StartupTask (StartWithWindows.cs), which the Store build needs. -->
+    <TargetFramework>net8.0-windows10.0.19041.0</TargetFramework>
+    <SupportedOSPlatformVersion>10.0.17763.0</SupportedOSPlatformVersion>
     <UseWindowsForms>true</UseWindowsForms>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
@@ -15,7 +17,7 @@
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
     <AssemblyName>RipsawStudio</AssemblyName>
     <RootNamespace>RipsawStudio</RootNamespace>
-    <Version>1.7</Version>
+    <Version>1.8</Version>
     <!-- Lets this project be built from Linux/macOS as well as Windows. -->
     <EnableWindowsTargeting>true</EnableWindowsTargeting>
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
@@ -44,6 +46,11 @@
        and its license. -->
   <ItemGroup>
     <Content Include="FrameGen\*.dll;FrameGen\*.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <!-- The pictures of the "what's new" cards, made by the test harness (see WhatsNew/DESIGN.md). -->
+  <ItemGroup>
+    <Content Include="WhatsNew\**\*.png" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 
   <!-- NVIDIA's Video Effects runtime for VFG (four DLLs and NVIDIA's licenses, from NVIDIA's

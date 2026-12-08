@@ -67,6 +67,10 @@ internal sealed class ReplayBuffer : IDisposable
     private uint _fpsNum = 60, _fpsDen = 1;
     private WaveFormat? _audioFormat;
     private readonly ReplayAudioRing _audio = new();
+    /// <summary>The mic on its own, kept only when it goes on a separate track.</summary>
+    private readonly ReplayAudioRing _mic = new();
+    private byte[] _silence = Array.Empty<byte>();
+    private WaveFormat? MicFormat => _settings?.SeparateMicTrack == true ? _audioFormat : null;
 
     /// <summary>
     /// Volatile because the worker thread turns it off when a segment fails, and the capture
@@ -87,6 +91,7 @@ internal sealed class ReplayBuffer : IDisposable
             // The sound ring is sized in bytes, so it has to be resized to match. Doing it
             // only on a real change keeps this off the path that runs twice a second.
             _audio.Configure(_audioFormat, value, AudioSlackSeconds);
+            _mic.Configure(MicFormat, value, AudioSlackSeconds);
         }
     }
     /// <summary>Set when a segment could not be written, so the UI can say so once and stop.</summary>
@@ -156,6 +161,7 @@ internal sealed class ReplayBuffer : IDisposable
         _fpsDen = fpsDen;
         _audioFormat = audioFormat;
         _audio.Configure(audioFormat, BufferSeconds, AudioSlackSeconds);
+        _mic.Configure(MicFormat, BufferSeconds, AudioSlackSeconds);
         LastError = null;
 
         _folder = Path.Combine(Path.GetTempPath(), "RipsawStudio", "replay", Environment.ProcessId.ToString());
@@ -231,7 +237,7 @@ internal sealed class ReplayBuffer : IDisposable
     /// a segment carries picture only. The ring is sized for the whole window, so this needs
     /// no lock against the rollover and cannot be disturbed by one.
     /// </summary>
-    public void WriteAudio(byte[] buffer, int count, WaveFormat format, long nowHns)
+    public void WriteAudio(byte[] buffer, int count, WaveFormat format, long nowHns, byte[]? mic = null)
     {
         if (!IsRunning) return;
         // A format that turns up after the buffer armed - which is every launch, since the
@@ -241,8 +247,19 @@ internal sealed class ReplayBuffer : IDisposable
         {
             _audioFormat = format;
             _audio.Configure(format, BufferSeconds, AudioSlackSeconds);
+            _mic.Configure(MicFormat, BufferSeconds, AudioSlackSeconds);
         }
         _audio.Write(buffer, count, format, nowHns);
+        if (_mic.HasAudio)
+        {
+            // Silence while no mic is live keeps the second track as long as the first.
+            if (mic is null)
+            {
+                if (_silence.Length < count) _silence = new byte[count];
+                mic = _silence;
+            }
+            _mic.Write(mic, count, format, nowHns);
+        }
     }
 
     private static bool SameLayout(WaveFormat? a, WaveFormat? b)
@@ -267,7 +284,7 @@ internal sealed class ReplayBuffer : IDisposable
         if (!IsRunning)
         {
             completion.TrySetException(new InvalidOperationException(
-                "The replay buffer is not running. Turn it on under Recording > Instant replay first."));
+                Tr("The replay buffer is not running. Turn it on under Recording > Instant replay first.")));
             return completion.Task;
         }
 
@@ -294,7 +311,7 @@ internal sealed class ReplayBuffer : IDisposable
 
             if (chosen.Count == 0)
             {
-                completion.TrySetException(new InvalidOperationException("Nothing has been buffered yet."));
+                completion.TrySetException(new InvalidOperationException(Tr("Nothing has been buffered yet.")));
                 return;
             }
 
@@ -307,7 +324,8 @@ internal sealed class ReplayBuffer : IDisposable
                 // as a dropped frame. The ring is indexed by time, so taking it a moment later
                 // costs nothing but a few extra milliseconds of tail.
                 var take = _audio.Take(clipStartHns);
-                string? note = ReplayMuxer.Write(chosen, take, audioOffsetMs, audioBitrate, outputPath);
+                var micTake = take is null ? null : _mic.Take(clipStartHns);
+                string? note = ReplayMuxer.Write(chosen, take, micTake, audioOffsetMs, audioBitrate, outputPath);
                 if (note is not null) Status?.Invoke(this, Tr("Instant replay: {0}", note));
                 completion.TrySetResult(outputPath);
             }
@@ -318,7 +336,7 @@ internal sealed class ReplayBuffer : IDisposable
         // Nothing will ever run the job once the queue has closed, and an awaiter left on a
         // task that never completes is a save button stuck on "Saving..." for good.
         if (!queued)
-            completion.TrySetException(new InvalidOperationException("The replay buffer is shutting down."));
+            completion.TrySetException(new InvalidOperationException(Tr("The replay buffer is shutting down.")));
         return completion.Task;
     }
 
@@ -480,6 +498,7 @@ internal sealed class ReplayBuffer : IDisposable
             _closedHns = 0;
             FlushPendingDeletes();
             _audio.Clear();
+            _mic.Clear();
         }
         _openSeconds = 0;
     }

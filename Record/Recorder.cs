@@ -27,6 +27,15 @@ public sealed class RecordSettings
     /// </summary>
     public bool FullRangeSource { get; set; }
 
+    /// <summary>
+    /// With frame generation on, recordings and replays stop at this rate (editing software
+    /// handles 60 fps best); 0 records every frame the preview gets.
+    /// </summary>
+    public int FrameGenMaxFps { get; set; } = 60;
+
+    /// <summary>The mic is written as a second audio track rather than mixed into the first.</summary>
+    public bool SeparateMicTrack { get; set; }
+
     public RecordSettings Clone() => (RecordSettings)MemberwiseClone();
 }
 
@@ -41,7 +50,12 @@ internal sealed class Recorder : IDisposable
     private IMFSinkWriter? _writer;
     private uint _videoStream;
     private uint _audioStream;
+    private uint _micStream;
     private bool _hasAudio;
+    private bool _hasMic;
+    private PcmResampler? _micResampler;
+    private byte[] _micScratch = Array.Empty<byte>();
+    private byte[] _silence = Array.Empty<byte>();
     private bool _started;
     private bool _copyFrames;
 
@@ -205,6 +219,10 @@ internal sealed class Recorder : IDisposable
         int hr = AacStream.Add(_writer!, settings.AudioBitrateKbps, _outSampleRate, _outChannels, out _audioStream);
         _hasAudio = !MfHelpers.Failed(hr);
         if (!_hasAudio) AudioProblem = $"the sound could not be encoded (0x{hr:X8}), this take is silent";
+        if (!_hasAudio || !settings.SeparateMicTrack) return;
+
+        _micResampler = new PcmResampler(_outChannels);
+        _hasMic = !MfHelpers.Failed(AacStream.Add(_writer!, settings.AudioBitrateKbps, _outSampleRate, _outChannels, out _micStream));
     }
 
     public void WriteVideo(IMFSample sample, long timeHns, long durationHns)
@@ -225,7 +243,8 @@ internal sealed class Recorder : IDisposable
         finally { MfHelpers.Release(copy); }
     }
 
-    public void WriteAudio(byte[] buffer, int count, WaveFormat format, long timeHns)
+    /// <param name="mic">The mic's block for the second track, same format and length; null writes silence there.</param>
+    public void WriteAudio(byte[] buffer, int count, WaveFormat format, long timeHns, byte[]? mic = null)
     {
         if (!_started || !_hasAudio || _writer is null || FirstFrameHns < 0) return;
 
@@ -263,6 +282,23 @@ internal sealed class Recorder : IDisposable
             AacStream.Write(_writer, _audioStream, pcm, 0, pcmBytes, _outSampleRate, _outChannels, sampleClock),
             "WriteSample(audio)");
 
+        if (_hasMic)
+        {
+            // Same length through an identical resampler, so both tracks share every timestamp.
+            if (mic is null)
+            {
+                if (_silence.Length < count) _silence = new byte[count];
+                mic = _silence;
+            }
+            if (_micScratch.Length < maxBytes) _micScratch = new byte[_audioScratch.Length];
+            int micFrames = PcmConvert.ToPcm16(mic, count, format, _outChannels, _micScratch);
+            var (micPcm, micOut) = _micResampler!.Process(_micScratch, micFrames, format.SampleRate, _outSampleRate);
+            if (micOut > 0)
+                MfHelpers.Check(
+                    AacStream.Write(_writer, _micStream, micPcm, 0, micOut * _outChannels * 2, _outSampleRate, _outChannels, sampleClock),
+                    "WriteSample(mic)");
+        }
+
         _audioSamplesWritten += outFrames;
     }
 
@@ -280,6 +316,7 @@ internal sealed class Recorder : IDisposable
         }
         _started = false;
         _hasAudio = false;
+        _hasMic = false;
         FirstFrameHns = -1;
     }
 

@@ -27,7 +27,7 @@ public sealed record EncoderInfo(
     /// <summary>Stable across reboots, unlike an adapter LUID, so it is what settings store.</summary>
     public string Id => Hardware ? "hw:" + AdapterName : "sw";
 
-    public string Label => Hardware ? $"{Vendor} ({AdapterName})" : "Software (CPU)";
+    public string Label => Hardware ? $"{Vendor} ({AdapterName})" : Tr("Software (CPU)");
 }
 
 /// <summary>What a recorder should be built with, resolved from the settings and the hardware.</summary>
@@ -43,7 +43,7 @@ internal sealed record EncoderPlan(
     bool CopyToSystemMemory,
     string Description)
 {
-    public static EncoderPlan Software(VideoCodec codec) => new(codec, false, null, false, "Software (CPU)");
+    public static EncoderPlan Software(VideoCodec codec) => new(codec, false, null, false, Tr("Software (CPU)"));
 }
 
 /// <summary>
@@ -185,7 +185,7 @@ internal static class EncoderCatalog
                 Marshal.Release(p);   // the RCW holds its own reference now
                 try
                 {
-                    string name = MfHelpers.GetString(activate, Mf.MFT_FRIENDLY_NAME_Attribute) ?? "Unknown encoder";
+                    string name = MfHelpers.GetString(activate, Mf.MFT_FRIENDLY_NAME_Attribute) ?? Tr("Unknown encoder");
                     string? vendor = MfHelpers.GetString(activate, Mf.MFT_ENUM_HARDWARE_VENDOR_ID_Attribute);
                     var luidKey = Mf.MFT_ENUM_ADAPTER_LUID;
                     ulong? luid = activate.GetUINT64(ref luidKey, out ulong v) >= 0 ? v : null;

@@ -23,6 +23,9 @@ internal sealed class ScrimForm : Form
         KeyPreview = true;
     }
 
+    // Shown under a window that already has the focus (the menu, a clip): never take it.
+    protected override bool ShowWithoutActivation => true;
+
     protected override void OnMouseDown(MouseEventArgs e)
     {
         base.OnMouseDown(e);

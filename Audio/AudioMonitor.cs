@@ -14,6 +14,8 @@ public sealed class AudioDataEventArgs : EventArgs
     public required byte[] Buffer { get; init; }
     public required int Count { get; init; }
     public required WaveFormat Format { get; init; }
+    /// <summary>The mic alone, same format and length, when it goes on its own track; null otherwise or when no mic is live.</summary>
+    public byte[]? MicBuffer { get; init; }
 }
 
 /// <summary>How the microphone should be captured and mixed. Passed whole so a restart can put it back.</summary>
@@ -137,6 +139,10 @@ public sealed class AudioMonitor : IDisposable
 
     public bool RecordDesktop { get; set; }
 
+    /// <summary>The mic is handed over on its own (<see cref="AudioDataEventArgs.MicBuffer"/>) instead of mixed in, and never ducks the game.</summary>
+    public bool SeparateMicTrack { get; set; }
+    private byte[] _micTrackBytes = Array.Empty<byte>();
+
     /// <summary>
     /// Peak level of the last block, 0..1, for the UI meter. Reads zero once packets stop,
     /// so a frozen meter cannot be mistaken for a live signal.
@@ -170,7 +176,20 @@ public sealed class AudioMonitor : IDisposable
     public bool Muted
     {
         get => _muted;
-        set { _muted = value; if (_volume is not null) _volume.Gain = value ? 0f : 1f; }
+        set { _muted = value; ApplyMonitorGain(); }
+    }
+
+    /// <summary>Silences the monitor while a clip plays in the editor. Separate from <see cref="Muted"/>, which is the user's own choice; recordings are untouched.</summary>
+    public bool Silenced
+    {
+        get => _silenced;
+        set { _silenced = value; ApplyMonitorGain(); }
+    }
+    private bool _silenced;
+
+    private void ApplyMonitorGain()
+    {
+        if (_volume is not null) _volume.Gain = _muted || _silenced ? 0f : 1f;
     }
 
     public static List<AudioDeviceInfo> Enumerate(DataFlow flow)
@@ -252,7 +271,7 @@ public sealed class AudioMonitor : IDisposable
                 ReadFully = true,
                 BufferDuration = TimeSpan.FromMilliseconds(Math.Max(200, TargetLatencyMs * 6)),
             };
-            _volume = new VolumeSampleProviderEx(_buffer.ToSampleProvider()) { Gain = _muted ? 0f : 1f };
+            _volume = new VolumeSampleProviderEx(_buffer.ToSampleProvider()) { Gain = _muted || _silenced ? 0f : 1f };
             var mode = exclusiveOutput ? AudioClientShareMode.Exclusive : AudioClientShareMode.Shared;
             _output = new WasapiOut(outDevice, mode, true, TargetLatencyMs);
             _output.Init(_volume);
@@ -379,6 +398,36 @@ public sealed class AudioMonitor : IDisposable
     }
 
     /// <summary>
+    /// Reads one block of mic into <see cref="_micFloat"/> and returns it in the card's format,
+    /// for its own track. Null when the format cannot be mixed sample by sample.
+    /// </summary>
+    private byte[]? ReadMicTrack(MicInput mic, int count, WaveFormat format)
+    {
+        int channels = format.Channels;
+        int frames = format.BlockAlign > 0 ? count / format.BlockAlign : 0;
+        int samples = frames * channels;
+        if (samples == 0 || format.BlockAlign != channels * (format.BitsPerSample / 8)) return null;
+
+        if (_micFloat.Length < samples) _micFloat = new float[samples * 2];
+        if (_micTrackBytes.Length < count) _micTrackBytes = new byte[count * 2];
+        mic.Read(_micFloat, frames, Mic.OffsetMs + TargetLatencyMs * 3);
+        PcmConvert.FromFloat(_micFloat, samples, format, _micTrackBytes);
+        return _micTrackBytes;
+    }
+
+    /// <summary>The card's block with the mic last read by <see cref="ReadMicTrack"/> added, for the monitor.</summary>
+    private byte[] AddMic(byte[] source, int count, WaveFormat format)
+    {
+        int samples = count / format.BlockAlign * format.Channels;
+        if (_mixFloat.Length < samples) _mixFloat = new float[samples * 2];
+        if (_mixBytes.Length < count) _mixBytes = new byte[count * 2];
+        PcmConvert.ToFloat(source, count, format, _mixFloat);
+        for (int i = 0; i < samples; i++) _mixFloat[i] += _micFloat[i];
+        PcmConvert.FromFloat(_mixFloat, samples, format, _mixBytes);
+        return _mixBytes;
+    }
+
+    /// <summary>
     /// Ducks the game track in <paramref name="mix"/> while <paramref name="micLevel"/> says
     /// you are talking, and eases it back once you stop - the same idea as Discord's
     /// voice-activated ducking. Detection runs once per block, but the gain itself is stepped
@@ -447,10 +496,20 @@ public sealed class AudioMonitor : IDisposable
         // The recording always gets the mix; the monitor only does if you asked to hear yourself.
         byte[] recorded = source;
         byte[] monitored = source;
+        byte[]? micTrack = null;
         var mic = _mic;
         var desktop = _desktop;
         bool micLive = mic is not null && format is not null && mic.IsRunning;
-        if (desktop is not null && format is not null && desktop.IsRunning)
+        if (SeparateMicTrack && format is not null)
+        {
+            if (desktop is not null && desktop.IsRunning) recorded = ReadDesktop(desktop, source, e.BytesRecorded, format);
+            if (micLive)
+            {
+                micTrack = ReadMicTrack(mic!, e.BytesRecorded, format);
+                if (micTrack is not null && Mic.Monitor) monitored = AddMic(source, e.BytesRecorded, format);
+            }
+        }
+        else if (desktop is not null && format is not null && desktop.IsRunning)
         {
             bool micViaLoopback = Mic.Monitor && _buffer is not null;
             if (micLive && micViaLoopback) monitored = MixMic(mic!, source, e.BytesRecorded, format);
@@ -487,7 +546,7 @@ public sealed class AudioMonitor : IDisposable
 
         var handler = DataAvailable;
         if (handler is not null && format is not null)
-            handler(this, new AudioDataEventArgs { Buffer = recorded, Count = e.BytesRecorded, Format = format });
+            handler(this, new AudioDataEventArgs { Buffer = recorded, Count = e.BytesRecorded, Format = format, MicBuffer = micTrack });
     }
 
     private void MeasurePeak(byte[] buffer, int count, WaveFormat format)

@@ -16,14 +16,16 @@ internal static class FrameGenCatalog
     };
 
     /// <summary>
-    /// Output frames per real frame: as many as the screen can show (a 30 fps game on a 144 Hz
-    /// screen gets 4X), at least 2X so recordings gain too, at most what the method offers.
+    /// Output frames per real frame: the one asked for (<paramref name="wanted"/> 2 or more), or
+    /// automatically as many as the screen can show (a 30 fps game on a 144 Hz screen gets 4X),
+    /// at least 2X so recordings gain too. Never more than the method offers, and always even:
+    /// the half-way frame then exists, so a recording capped at 60 fps gets exactly the frames it needs.
     /// </summary>
-    public static int Multiplier(FrameGenMethod method, double sourceFps, double displayHz)
+    public static int Multiplier(FrameGenMethod method, double sourceFps, double displayHz, int wanted = 0)
     {
         double hz = displayHz > 0 ? displayHz : 60;
-        int fit = (int)Math.Floor(hz / Math.Max(1, sourceFps) + 0.05);
-        return Math.Clamp(fit, 2, MaxMultiplier(method));
+        int fit = wanted >= 2 ? wanted : (int)Math.Floor(hz / Math.Max(1, sourceFps) + 0.05);
+        return Math.Clamp(fit & ~1, 2, MaxMultiplier(method));
     }
 
     public static List<FrameGenAvailability> Check(Presenter? presenter)

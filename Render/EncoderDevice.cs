@@ -34,7 +34,7 @@ internal sealed class EncoderDevice : IDisposable
             }
             candidate.Dispose();
         }
-        if (adapter is null) throw new InvalidOperationException($"The GPU \"{adapterName}\" is not available.");
+        if (adapter is null) throw new InvalidOperationException(Tr("The GPU \"{0}\" is not available.", adapterName));
 
         using (adapter)
         {

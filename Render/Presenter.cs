@@ -512,9 +512,11 @@ internal sealed class Presenter : IDisposable
     {
         if (_swapChain is null) return;
         var dest = ComputeDestRect(frame.Width, frame.Height);
-        _shaders.Display(frame.Srv, frame.Width, frame.Height, GetScratchRtv(), _backBufferWidth, _backBufferHeight,
-                         dest, Background, _picture);
-        _deblock!.Run(GetBackBufferRtv(), _backBufferWidth, _backBufferHeight, _picture.ArtifactSmoothing);
+        // At strength 0 the smoothing pass would only copy the scratch over: draw straight to the screen instead.
+        bool smooth = _picture.ArtifactSmoothing > 0.0001f;
+        _shaders.Display(frame.Srv, frame.Width, frame.Height, smooth ? GetScratchRtv() : GetBackBufferRtv(),
+                         _backBufferWidth, _backBufferHeight, dest, Background, _picture);
+        if (smooth) _deblock!.Run(GetBackBufferRtv(), _backBufferWidth, _backBufferHeight, _picture.ArtifactSmoothing);
 
         var presentFlags = (!VSync && _tearingSupported) ? PresentFlags.AllowTearing : PresentFlags.None;
         _swapChain.Present(VSync ? 1u : 0u, presentFlags);

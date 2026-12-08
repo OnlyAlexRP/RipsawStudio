@@ -63,7 +63,7 @@ internal static class Program
                 : Path.Combine(Path.GetTempPath(), "RipsawStudio", "encoder-test");
             string report = EncoderSelfTest.Run(folder);
             if (!args.Any(a => a.Equals("--quiet", StringComparison.OrdinalIgnoreCase)))
-                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(report) { UseShellExecute = true });
+                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(report) { UseShellExecute = true })?.Dispose();
             return;
         }
 
@@ -80,6 +80,8 @@ internal static class Program
 
         try
         {
+            // Before any window touches Theme: its fonts follow the language.
+            Loc.Apply(AppSettings.Load().Language);
             Application.Run(new MainForm());
         }
         catch (Exception ex)
@@ -96,7 +98,7 @@ internal static class Program
             var settings = AppSettings.Load();
             using var engine = new Capture.CaptureEngine(settings.Adapter);
             string path = Diagnostics.WriteAsync(engine, settings).GetAwaiter().GetResult();
-            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(path) { UseShellExecute = true });
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(path) { UseShellExecute = true })?.Dispose();
         }
         catch (Exception ex)
         {

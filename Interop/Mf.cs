@@ -12,6 +12,7 @@ internal static class Mf
 
     public const uint FIRST_VIDEO_STREAM = 0xFFFFFFFC;
     public const uint ALL_STREAMS = 0xFFFFFFFE;
+    public const uint MEDIASOURCE = 0xFFFFFFFF;
 
     public const int MF_E_INVALIDMEDIATYPE = unchecked((int)0xC00D36B4);
     public const int MF_E_INVALIDSTREAMNUMBER = unchecked((int)0xC00D36B3);
@@ -49,6 +50,7 @@ internal static class Mf
     public static readonly Guid MF_MT_AVG_BITRATE = new("20332624-fb0d-4d9e-bd0d-cbf6786c102e");
     public static readonly Guid MF_MT_MPEG2_PROFILE = new("ad76a80b-2d5c-4e0b-b375-64e520137036");
     public static readonly Guid MF_MT_DEFAULT_STRIDE = new("644b4e48-1e02-4516-b0eb-c01ca9d49ac6");
+    public static readonly Guid MF_MT_MPEG_SEQUENCE_HEADER = new("3c036de7-3ad0-4c9e-9216-ee6d6ac21cb3");
     public static readonly Guid MF_MT_VIDEO_NOMINAL_RANGE = new("c21b8ee5-b956-4071-8daf-325edf5cab11");
 
     public static readonly Guid MF_MT_AUDIO_NUM_CHANNELS = new("37e48bf5-645e-4c5b-89de-ada9e29b696a");
@@ -72,6 +74,11 @@ internal static class Mf
 
     public static readonly Guid MFAudioFormat_PCM = FromD3dFormat(1);
     public static readonly Guid MFAudioFormat_AAC = FromD3dFormat(0x1610);
+    public static readonly Guid MFAudioFormat_Float = FromD3dFormat(3);
+    /// <summary>Set on a compressed sample a decoder can start from (a keyframe).</summary>
+    public static readonly Guid MFSampleExtension_CleanPoint = new("9cdf01d8-a0f0-43ba-b077-eaa06cbd728a");
+    /// <summary>A presentation's length, read with GetPresentationAttribute on <see cref="MEDIASOURCE"/>.</summary>
+    public static readonly Guid MF_PD_DURATION = new("6c990d33-bb8e-477a-8598-0d5d96fcd88a");
 
     // Source reader / sink writer attributes
     public static readonly Guid MF_SOURCE_READER_D3D_MANAGER = new("ec822da2-e1e9-4b29-a0d8-563c719f5269");
@@ -96,9 +103,7 @@ internal static class Mf
     public static readonly Guid MFT_ENUM_HARDWARE_VENDOR_ID_Attribute = new("3aecb0cc-035b-4bcc-8185-2b8d551ef3af");
     public static readonly Guid MFT_ENUM_HARDWARE_URL_Attribute = new("2fb866ac-b078-4942-ab6c-003d05cda674");
     public static readonly Guid MFT_ENUM_ADAPTER_LUID = new("1d39518c-e220-4da8-a07f-ba172552d6b1");
-    public static readonly Guid MFT_TRANSFORM_CLSID_Attribute = new("6821c42b-65a4-4e82-99bc-9a88205e9cd0");
     public const uint MFT_ENUM_FLAG_SYNCMFT = 0x1;
-    public const uint MFT_ENUM_FLAG_ASYNCMFT = 0x2;
     public const uint MFT_ENUM_FLAG_HARDWARE = 0x4;
     public const uint MFT_ENUM_FLAG_LOCALMFT = 0x10;
     public const uint MFT_ENUM_FLAG_SORTANDFILTER = 0x40;
@@ -111,7 +116,6 @@ internal static class Mf
     public static readonly Guid CODECAPI_AVEncMPVGOPSize = new("95f31b26-95a4-41aa-9303-246a7fc6eef1");
     public const uint eAVEncCommonRateControlMode_CBR = 0;
     public const uint eAVEncCommonRateControlMode_PeakConstrainedVBR = 1;
-    public const uint eAVEncCommonRateControlMode_UnconstrainedVBR = 2;
     public const uint eAVEncCommonRateControlMode_Quality = 3;
 
     public const uint eAVEncH264VProfile_High = 100;
@@ -170,7 +174,6 @@ internal static class Mf
 
     [DllImport("mfplat.dll", ExactSpelling = true)]
     public static extern int MFCreateDXGIDeviceManager(out uint resetToken, out IMFDXGIDeviceManager ppDeviceManager);
-
 
     [DllImport("mf.dll", ExactSpelling = true)]
     public static extern int MFEnumDeviceSources(IMFAttributes pAttributes, out IntPtr pppSourceActivate, out uint pcSourceActivate);

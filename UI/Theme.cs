@@ -42,7 +42,9 @@ internal static class Theme
     /// <summary>No signal: amber, so it never reads as the accent or as recording.</summary>
     public static readonly Color Warning = Color.FromArgb(240, 184, 80);
 
-    private static readonly string TextFace = Pick("Segoe UI Variable Text", "Segoe UI");
+    /// <summary>The Chinese or Japanese face the fonts below were made with (see <see cref="Loc.FontFace"/>), fixed at start-up.</summary>
+    public static readonly string? CjkFace = Loc.FontFace;
+    private static readonly string TextFace = CjkFace is not null ? Pick(CjkFace, "Segoe UI") : Pick("Segoe UI Variable Text", "Segoe UI");
     private static readonly string DisplayFace = Pick("Bahnschrift", "Segoe UI");
 
     // Shared for the life of the process. These are handed to controls and to paint code,

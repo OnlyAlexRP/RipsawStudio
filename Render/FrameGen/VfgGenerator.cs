@@ -46,7 +46,6 @@ internal sealed unsafe class VfgGenerator : IFrameGenerator
     private readonly ID3D11Fence _fence;
     private ulong _ticket;
     private readonly IntPtr _stream;
-    // Mixed qualities run two effects: the first for the frames nearest the middle.
     private IntPtr _effect;
     // The effect's own buffers (CUDA memory), and the plain textures CUDA has registered.
     private IntPtr _previous, _current, _output;

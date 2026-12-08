@@ -19,6 +19,7 @@ internal enum ShortcutAction
     VolumeDown,
     Mute,
     NextProfile,
+    FrameGenToggle,
 }
 
 internal sealed record ShortcutDefinition(
@@ -38,6 +39,7 @@ internal static class ShortcutCatalog
         new(ShortcutAction.Snapshot, "Snapshot", Keys.F9, Keys.F12, true),
         new(ShortcutAction.SaveReplay, "Save the instant replay", Keys.F8, Keys.None, true),
         new(ShortcutAction.ReplayToggle, "Arm / disarm the replay buffer", Keys.Shift | Keys.F8, Keys.None, true),
+        new(ShortcutAction.FrameGenToggle, "Turn frame generation on / off", Keys.F7, Keys.None, true),
         new(ShortcutAction.MicMute, "Mute / unmute the microphone", Keys.Control | Keys.Shift | Keys.M, Keys.None, true),
         new(ShortcutAction.OpenFolder, "Open the recordings folder", Keys.Control | Keys.O, Keys.None, true),
 
@@ -126,7 +128,10 @@ internal sealed class ShortcutMap
         foreach (var definition in ShortcutCatalog.All)
         {
             settings.Shortcuts.TryGetValue(definition.Action.ToString(), out var stored);
-            Put(definition.Action, ShortcutSlot.Primary, Parse(stored?.Primary) ?? definition.Primary);
+            // An action added in an update must not take a key the user already gave to another one.
+            var primary = stored is null && settings.Shortcuts.Values.Any(b => Parse(b.Primary) == definition.Primary || Parse(b.Alternate) == definition.Primary)
+                ? Keys.None : definition.Primary;
+            Put(definition.Action, ShortcutSlot.Primary, Parse(stored?.Primary) ?? primary);
             Put(definition.Action, ShortcutSlot.Alternate, Parse(stored?.Alternate) ?? definition.Alternate);
         }
         Reindex();

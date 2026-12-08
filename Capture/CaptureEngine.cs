@@ -159,6 +159,8 @@ public sealed class CaptureEngine : IDisposable
     private readonly PreciseWait _preciseWait = new();
     /// <summary>Which thread feeds the take and the replay buffer, fixed when each one starts.</summary>
     private volatile bool _recorderFg, _replayFg;
+    // The rate each was started at: the recording cap or the multiplier can change it.
+    private uint _recorderFps, _replayFps;
 
     private IntPtr _pendingHwnd;
     private int _pendingWidth, _pendingHeight;
@@ -196,6 +198,16 @@ public sealed class CaptureEngine : IDisposable
     public event EventHandler<RecordingChangedEventArgs>? RecordingChanged;
 
     public bool IsStreaming => _streaming;
+    /// <summary>The source's frame rate, 0 before the first start.</summary>
+    public double SourceFps
+    {
+        get
+        {
+            uint num = _fpsNum, den = _fpsDen;
+            return den == 0 ? 0 : (double)num / den;
+        }
+    }
+
     public bool IsRecording => _recorder?.IsRecording == true;
     public string? RecordingPath => _recorder?.FilePath;
 
@@ -239,15 +251,25 @@ public sealed class CaptureEngine : IDisposable
     public void SetRecordSettings(RecordSettings settings)
     {
         var copy = settings.Clone();
+        Audio.SeparateMicTrack = copy.SeparateMicTrack;
         Post(() =>
         {
             bool videoChanged = !SameVideo(_recordSettings, copy);
+            bool micTrackChanged = _recordSettings.SeparateMicTrack != copy.SeparateMicTrack;
             _recordSettings = copy;
-            if (videoChanged && _replay.IsRunning)
+            if ((videoChanged || micTrackChanged) && _replay.IsRunning)
             {
                 _replay.Stop();
+                if (micTrackChanged) Status?.Invoke(this, Tr("Instant replay buffer cleared: the microphone track changed."));
                 ApplyReplayState();
             }
+            // A file's tracks are fixed once it starts, so a new layout needs a new file.
+            if (micTrackChanged && IsRecording)
+                ContinueRecordingInNewFile(
+                    next => Tr("The microphone track changed, recording continues in {0}", Path.GetFileName(next)),
+                    ex => Tr("Recording stopped: the microphone track changed and a new file could not be started ({0})", ex.Message));
+            // The cap on recordings with frame generation may have changed the rate.
+            OnFrameGenModeChanged();
         });
     }
 
@@ -410,7 +432,7 @@ public sealed class CaptureEngine : IDisposable
         Invoke(DeviceEnumerator.EnumerateVideoDevices);
 
     public Task<string> DescribeAdapterAsync() =>
-        Invoke(() => _presenter?.AdapterDetail ?? "Direct3D failed to start");
+        Invoke(() => _presenter?.AdapterDetail ?? Tr("Direct3D failed to start"));
 
     public Task<string> DescribePacingAsync() =>
         Invoke(() => _presenter?.PacingDescription ?? "no renderer");
@@ -434,7 +456,7 @@ public sealed class CaptureEngine : IDisposable
             if (IsRecording) return true;
             var free = FreeBytes(path);
             if (free >= 0 && free < MinFreeBytes * 2)
-                throw new InvalidOperationException($"Only {free / 1024 / 1024} MB free on that drive. Free some space first.");
+                throw new InvalidOperationException(Tr("Only {0} MB free on that drive. Free some space first.", free / 1024 / 1024));
 
             _recordBasePath = path;
             _recordPart = 1;
@@ -451,9 +473,7 @@ public sealed class CaptureEngine : IDisposable
     /// </summary>
     public async Task<string?> StopRecordingAsync()
     {
-        var path = await DetachAndFinish();
-        if (path is not null) Status?.Invoke(this, "Saved " + path);
-        return path;
+        return await DetachAndFinish();
     }
 
     /// <summary>Capture thread only. Builds a recorder for the current stream and makes it live.</summary>
@@ -467,6 +487,7 @@ public sealed class CaptureEngine : IDisposable
         recorder.Start(path, settings, plan, settings.Container, subtype,
                        _frameWidth, _frameHeight, fpsNum, _fpsDen, Audio.CaptureFormat);
         _recorderFg = fg;
+        _recorderFps = fpsNum;
         _recordingEncoder = recorder.ActiveEncoder is { Length: > 0 } active && active != "unknown"
             ? $"{active} {(plan.Codec == VideoCodec.Hevc ? "HEVC" : "H.264")}"
             : plan.Description;
@@ -562,11 +583,7 @@ public sealed class CaptureEngine : IDisposable
                 {
                     if (task.IsFaulted) tcs.TrySetException(task.Exception!.InnerExceptions);
                     else if (task.IsCanceled) tcs.TrySetCanceled();
-                    else
-                    {
-                        tcs.TrySetResult(task.Result);
-                        Status?.Invoke(this, "Saved " + task.Result);
-                    }
+                    else tcs.TrySetResult(task.Result);
                 }, TaskScheduler.Default);
             }
             catch (Exception ex) { tcs.TrySetException(ex); }
@@ -600,6 +617,7 @@ public sealed class CaptureEngine : IDisposable
             _replay.Start(settings, BuildPlan(settings), subtype,
                           _frameWidth, _frameHeight, fpsNum, _fpsDen, audioFormat, _clock.Elapsed.Ticks);
             _replayFg = fg;
+            _replayFps = fpsNum;
         }
         catch (Exception ex)
         {
@@ -807,7 +825,7 @@ public sealed class CaptureEngine : IDisposable
             }
             // A failed write does not get better by retrying every frame - a full disk, a
             // pulled USB drive. Close what has been written so far so it stays playable.
-            if (writeError is not null) EndRecordingUnasked("Recording stopped: " + writeError, isError: true);
+            if (writeError is not null) EndRecordingUnasked(Tr("Recording stopped: {0}", writeError), isError: true);
 
             // Ownership moves to the render thread here, so this thread must not release it
             // and must go straight back to reading. Never blocking on the display is the
@@ -988,7 +1006,7 @@ public sealed class CaptureEngine : IDisposable
         int w = _frameWidth, h = _frameHeight;
         double fps = _fpsDen == 0 || _fpsNum == 0 ? 60 : (double)_fpsNum / _fpsDen;
         var method = wanted.Method;
-        int multiplier = FrameGenCatalog.Multiplier(method, fps, presenter?.DisplayRefreshHz ?? 0);
+        int multiplier = FrameGenCatalog.Multiplier(method, fps, presenter?.DisplayRefreshHz ?? 0, wanted.Multiplier);
         string key = wanted.Enabled && presenter is not null && w > 0 && h > 0
             ? $"{_presenterGeneration}|{w}x{h}|{fps:F3}|{multiplier}|{method}"
             : "";
@@ -1062,17 +1080,23 @@ public sealed class CaptureEngine : IDisposable
     }
 
     /// <summary>
-    /// Capture thread. The take and the replay buffer are written at a new rate by a new
-    /// thread now: the take carries on in a new file, the buffer starts over.
+    /// Capture thread. When frame generation went on or off, or the rate it records at changed,
+    /// the take and the replay buffer are written at a new rate: the take carries on in a new
+    /// file, the buffer starts over.
     /// </summary>
     private void OnFrameGenModeChanged()
     {
         bool fg = _fgActive;
-        if (IsRecording && _recorderFg != fg)
+        uint fps = EncodeFormat(fg).FpsNum;
+        if (IsRecording && (_recorderFg != fg || _recorderFps != fps))
+        {
+            string message = _recorderFg == fg ? "The recording frame rate changed, recording continues in {0}"
+                : fg ? "Frame generation on, recording continues in {0}" : "Frame generation off, recording continues in {0}";
             ContinueRecordingInNewFile(
-                next => Tr(fg ? "Frame generation on, recording continues in {0}" : "Frame generation off, recording continues in {0}", Path.GetFileName(next)),
+                next => Tr(message, Path.GetFileName(next)),
                 ex => Tr("Recording stopped: frame generation changed and a new file could not be started ({0})", ex.Message));
-        if (_replay.IsRunning && _replayFg != fg)
+        }
+        if (_replay.IsRunning && (_replayFg != fg || _replayFps != fps))
         {
             _replay.Stop();
             Status?.Invoke(this, Tr("Instant replay buffer cleared: frame generation changed the frame rate."));
@@ -1121,6 +1145,7 @@ public sealed class CaptureEngine : IDisposable
 
                 bool encoding = (_recorderFg && IsRecording) || (_replayFg && _replay.IsRunning);
                 fg.Encoding = encoding;
+                fg.EncodeMultiplier = EncodeMultiplier();
                 if (encoding)
                 {
                     var colour = new VideoShaders.Colour(_recordSettings.FullRangeSource,
@@ -1179,6 +1204,26 @@ public sealed class CaptureEngine : IDisposable
         }
     }
 
+    /// <summary>
+    /// What the multiplier gives here, in words: the screen shows at most its refresh rate, so on a
+    /// 60 Hz screen a 30 fps game gains nothing past 2X. Counts new pictures, not the signal's
+    /// frames: a 30 fps game in a 60 Hz signal repeats every other one.
+    /// </summary>
+    private string FrameGenRates(FrameGenPipeline fg, int repeatsPerSecond)
+    {
+        double fps = _fpsDen == 0 ? 0 : (double)_fpsNum / _fpsDen;
+        double pictures = Math.Max(1, fps - repeatsPerSecond);
+        double hz = _presenter?.DisplayRefreshHz ?? 0;
+        if (hz <= 0) hz = 60;
+        double shown = Math.Min(pictures * fg.Multiplier, hz);
+        string line = Tr("{0:0} new pictures/s, {1:0} FPS on screen ({2:0} Hz), recordings at {3:0} FPS.",
+                         pictures, shown, hz, fps * EncodeMultiplier());
+        int useful = Math.Max(2, (int)Math.Floor(hz / pictures + 0.05));
+        if (fg.Multiplier > useful)
+            line += Environment.NewLine + Tr("Your screen shows {0:0} Hz: above {1}X the extra frames are not seen.", hz, useful);
+        return line;
+    }
+
     private static long? Earliest(long? a, long? b) => a is null ? b : b is null ? a : Math.Min(a.Value, b.Value);
 
     /// <summary>The render thread now holds a display slot: it may present one frame.</summary>
@@ -1235,7 +1280,7 @@ public sealed class CaptureEngine : IDisposable
                     catch (Exception ex) { writeError = ex.Message; }
                 }
             }
-            if (writeError is not null) EndRecordingUnasked("Recording stopped: " + writeError, isError: true);
+            if (writeError is not null) EndRecordingUnasked(Tr("Recording stopped: {0}", writeError), isError: true);
         }
         finally { MfHelpers.Release(sample); }
     }
@@ -1309,7 +1354,24 @@ public sealed class CaptureEngine : IDisposable
     /// on the GPU at the generated rate.
     /// </summary>
     private (Guid Subtype, uint FpsNum) EncodeFormat(bool frameGen) =>
-        frameGen ? (Mf.MFVideoFormat_NV12, _fpsNum * (uint)_fgMultiplier) : (_outputSubtype, _fpsNum);
+        frameGen ? (Mf.MFVideoFormat_NV12, _fpsNum * (uint)EncodeMultiplier()) : (_outputSubtype, _fpsNum);
+
+    /// <summary>
+    /// Frames recorded per source frame with frame generation on: every one, or as many as fit
+    /// under the recording cap. A divisor of the multiplier, so every recorded frame is one the
+    /// timeline really has: 30 fps at 4X under a 60 cap records 60 fps, a 60 fps source records 60.
+    /// </summary>
+    private int EncodeMultiplier()
+    {
+        int multiplier = Math.Max(1, _fgMultiplier);
+        int cap = _recordSettings.FrameGenMaxFps;
+        if (cap <= 0 || _fpsNum == 0 || _fpsDen == 0) return multiplier;
+        double fps = (double)_fpsNum / _fpsDen;
+        // 0.01 of slack: 59.94 and 29.97 fps sources count as 60 and 30.
+        int fit = Math.Clamp((int)Math.Floor(cap / fps + 0.01), 1, multiplier);
+        while (multiplier % fit != 0) fit--;
+        return fit;
+    }
 
     private string NextPartPath()
     {
@@ -1385,7 +1447,7 @@ public sealed class CaptureEngine : IDisposable
         Status?.Invoke(this, Tr("Preview on: {0}", $"{_frameWidth}x{_frameHeight} {Mf.DescribeSubtype(_outputSubtype)}") +
                              (_softwareFallback ? " (" + Tr("software") + ")" : " (GPU)"));
         if (_presenter is { CrossAdapter: true } crossed)
-            Status?.Invoke(this, Tr("This screen is plugged into {0}, not the graphics card drawing the preview. Choose {0} in Settings for a smoother picture.", crossed.DisplayAdapterName));
+            Status?.Invoke(this, Tr("This screen is plugged into {0}, not the graphics card drawing the preview, so Windows has to copy every frame across: about 30 ms of extra delay with frame generation. Choose {0} under Capture > Source.", crossed.DisplayAdapterName));
     }
 
     private void StopCore()
@@ -1395,7 +1457,7 @@ public sealed class CaptureEngine : IDisposable
         DiscardPending();
         lock (_presenterLock) _presenter?.ReleaseSurfaces();
         _replay.Stop();
-        EndRecordingUnasked("Recording stopped: the preview stopped.", isError: false);
+        EndRecordingUnasked(Tr("Recording stopped: the preview stopped."), isError: false);
         _source?.Flush();
         foreach (var (_, completion) in _screenshots)
             completion.TrySetException(new InvalidOperationException(Tr("The preview stopped.")));
@@ -1439,7 +1501,6 @@ public sealed class CaptureEngine : IDisposable
                     finally { bitmap.UnlockBits(data); }
                     bitmap.Save(path, ImageFormat.Png);
                     completion.TrySetResult(path);
-                    Status?.Invoke(this, "Saved " + path);
                 }
                 catch (Exception ex)
                 {
@@ -1454,7 +1515,7 @@ public sealed class CaptureEngine : IDisposable
     {
         if (_replay.IsRunning)
         {
-            try { _replay.WriteAudio(e.Buffer, e.Count, e.Format, _clock.Elapsed.Ticks); }
+            try { _replay.WriteAudio(e.Buffer, e.Count, e.Format, _clock.Elapsed.Ticks, e.MicBuffer); }
             catch (Exception ex) { Failed?.Invoke(this, Tr("Instant replay: {0}", ex.Message)); }
         }
 
@@ -1462,7 +1523,7 @@ public sealed class CaptureEngine : IDisposable
         lock (_recordLock)
         {
             if (_recorder is not { IsRecording: true } recorder) return;
-            try { recorder.WriteAudio(e.Buffer, e.Count, e.Format, _clock.Elapsed.Ticks); }
+            try { recorder.WriteAudio(e.Buffer, e.Count, e.Format, _clock.Elapsed.Ticks, e.MicBuffer); }
             catch (Exception ex) { Failed?.Invoke(this, Tr("Audio write failed: {0}", ex.Message)); }
         }
     }
@@ -1476,7 +1537,7 @@ public sealed class CaptureEngine : IDisposable
         _lastDiskCheck = nowMs;
         _freeDiskBytes = FreeBytes(path);
         if (_freeDiskBytes >= 0 && _freeDiskBytes < MinFreeBytes)
-            EndRecordingUnasked("Recording stopped: the drive is almost full.", isError: true);
+            EndRecordingUnasked(Tr("Recording stopped: the drive is almost full."), isError: true);
     }
 
     private static long FreeBytes(string path)
@@ -1511,6 +1572,7 @@ public sealed class CaptureEngine : IDisposable
             _trace?.AddFrameGen(_clock.Elapsed.Ticks, fg.Name, fg.Multiplier, generated, skipped, repeats,
                                 fg.LoadMs, fg.DelayMs, fg.Overloaded, Volatile.Read(ref fg.CatchUps));
             if (fg.Overloaded) frameGen = Tr("{0} {1}X paused: the graphics card needs {2:0} ms per frame, the source gives {3:0} ms. Real frames shown without delay.", fg.Name, fg.Multiplier, fg.LoadMs, fg.PairMs);
+            else frameGen += Environment.NewLine + FrameGenRates(fg, repeats * 2);
             // Once per start: the graphics card is too slow for this frame rate.
             if (!_fgWarned && fg.Overloaded)
             {

@@ -12,14 +12,17 @@ public enum FrameGenMethod
 }
 
 /// <summary>
-/// What the user sets for frame generation: on or off, and the method. Everything else (the
-/// multiplier, the light setting on slow GPUs, repeat detection) Ripsaw works out itself. Copied, never shared.
+/// What the user sets for frame generation: on or off, the method and the multiplier. Everything
+/// else (the light setting on slow GPUs, repeat detection) Ripsaw works out itself. Copied, never shared.
 /// </summary>
 public sealed class FrameGenSettings
 {
     public bool Enabled { get; set; }
 
     public FrameGenMethod Method { get; set; } = FrameGenMethod.Rsfg;
+
+    /// <summary>Output frames per real frame, 2, 4, 6 or 8; 0 = automatic (from the screen's refresh rate).</summary>
+    public int Multiplier { get; set; }
 
     public FrameGenSettings Clone() => (FrameGenSettings)MemberwiseClone();
 }

@@ -97,7 +97,7 @@ internal static class ReplayMuxer
     /// <paramref name="take"/> as the sound. Returns null when all of it came across, or a
     /// note explaining what did not.
     /// </summary>
-    public static string? Write(IReadOnlyList<ReplaySegment> segments, ReplayAudioTake? take,
+    public static string? Write(IReadOnlyList<ReplaySegment> segments, ReplayAudioTake? take, ReplayAudioTake? micTake,
                                 int audioOffsetMs, int audioBitrateKbps, string outputPath)
     {
         if (segments.Count == 0) throw new InvalidOperationException(Tr("Nothing has been buffered yet."));
@@ -110,6 +110,7 @@ internal static class ReplayMuxer
         var clocks = new Dictionary<uint, StreamClock>();
         var videoTally = new WriteTally();
         AudioFeed? audio = null;
+        AudioFeed? micAudio = null;
         long offsetHns = 0;
         bool wroteAnything = false;
         string? note = null;
@@ -164,16 +165,20 @@ internal static class ReplayMuxer
                                     hasAudio = !MfHelpers.Failed(hrAudio);
                                     if (hasAudio)
                                         audio = new AudioFeed(writer, audioStream, take, clipStartHns, audioOffsetMs);
+                                    // A mic track that will not go in leaves the clip with the game sound only.
+                                    if (hasAudio && micTake is not null &&
+                                        !MfHelpers.Failed(AacStream.Add(writer, audioBitrateKbps, micTake.SampleRate, micTake.Channels, out uint micStream)))
+                                        micAudio = new AudioFeed(writer, micStream, micTake, clipStartHns, audioOffsetMs);
                                     // A clip without sound beats no clip - the same call the
                                     // recorder makes - but it says so rather than handing back
                                     // a quietly silent file, which is the failure that took a
                                     // run on real hardware to find.
                                     if (!hasAudio)
-                                        note = $"the sound could not be encoded (0x{hrAudio:X8}), the clip is silent";
+                                        note = Tr("the sound could not be encoded (0x{0:X8}), the clip is silent", hrAudio);
                                 }
                                 else
                                 {
-                                    note = "there was no sound buffered to put in it";
+                                    note = Tr("there was no sound buffered to put in it");
                                 }
                             }
 
@@ -195,16 +200,18 @@ internal static class ReplayMuxer
 
                 // Sound up to the point the picture has reached, so the two go in together.
                 audio?.WriteUpTo(offsetHns);
+                micAudio?.WriteUpTo(offsetHns);
             }
 
             if (writer is null || !wroteAnything)
-                throw new InvalidOperationException("The replay segments could not be read back.");
+                throw new InvalidOperationException(Tr("The replay segments could not be read back."));
 
             audio?.Flush();
+            micAudio?.Flush();
 
             if (videoTally.Written == 0)
                 throw new InvalidOperationException(
-                    $"None of the buffered picture could be written (0x{videoTally.LastHr:X8}).");
+                    Tr("None of the buffered picture could be written (0x{0:X8}).", videoTally.LastHr));
 
             MfHelpers.Check(writer.FinalizeWriting(), "IMFSinkWriter::Finalize(replay)");
             return note ?? Describe(videoTally, audio?.Tally);
@@ -225,11 +232,11 @@ internal static class ReplayMuxer
     private static string? Describe(WriteTally video, WriteTally? audio)
     {
         if (audio is not null && audio.Written == 0)
-            return $"none of the sound could be written (0x{audio.LastHr:X8}), the clip is silent";
+            return Tr("none of the sound could be written (0x{0:X8}), the clip is silent", audio.LastHr);
         if (audio is not null && audio.Refused > 0)
-            return $"{audio.Refused} sound blocks were refused (0x{audio.LastHr:X8}), the clip may skip";
+            return Tr("{0} sound blocks were refused (0x{1:X8}), the clip may skip", audio.Refused, audio.LastHr);
         if (video.Refused > 0)
-            return $"{video.Refused} frames were refused (0x{video.LastHr:X8}), the clip may jump";
+            return Tr("{0} frames were refused (0x{1:X8}), the clip may jump", video.Refused, video.LastHr);
         return null;
     }
 

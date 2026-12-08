@@ -21,6 +21,9 @@ public sealed class MainForm : Form
     private readonly ToastOverlay _toast = new();
     private readonly StatsOverlay _stats = new();
     private readonly RecordOverlay _recordLight = new();
+    private readonly MenuHintOverlay _menuHint = new();
+    private readonly ToastOverlay _updateNotice = new();
+    private string? _updateMessage;   // said at every launch, until the menu is opened
     private readonly CaptureToast _captureToast = new();
     private GlobalHotkeys? _globalHotkeys;
 
@@ -35,6 +38,10 @@ public sealed class MainForm : Form
 
     private bool _menuOpen;
     private double _opacity, _opacityTarget;
+    // The backdrop has its own level: it stays up while a clip is open, with or without the menu.
+    private double _scrimLevel;
+    private bool _clipOpen;
+    private bool _greeting;   // the what's-new window is up
     private int _builtWidth;
 
     private DateTime _lastMouseMove = DateTime.UtcNow;
@@ -72,6 +79,29 @@ public sealed class MainForm : Form
         Loc.Apply(_settings.Language);
         _shortcuts = new ShortcutMap(_settings);
         _engine = new CaptureEngine(_settings.Adapter);
+        // The game's live sound over a clip being reviewed is noise; it comes back when the last editor closes.
+        ClipEditor.OpenChanged += open =>
+        {
+            _engine.Audio.Silenced = open;
+            // The menu steps aside for the clip and comes back on the same page when it closes.
+            // The game stays dimmed behind the clip as it is behind the menu.
+            _clipOpen = open;
+            if (open)
+            {
+                _menuBeforeClip = _menuOpen;
+                ShowCursorIfHidden();
+                LayoutOverlays();
+                if (!_scrim.Visible) { _scrim.Opacity = 0; _scrim.Show(); }
+                SetMenuOpen(false);
+            }
+            else if (_menuBeforeClip) SetMenuOpen(true);
+            _fade.Start();
+        };
+        _captureToast.OpenVideo = async path =>
+        {
+            try { await ClipEditor.Open(path, _settings, this, _ => { }, false); }
+            catch (Exception ex) { _toast.Show(Tr("This clip cannot be edited: {0}", ex.Message), true); }
+        };
         _panel = new ControlPanel(_settings, _shortcuts);
 
         Text = "Ripsaw Studio";
@@ -80,6 +110,8 @@ public sealed class MainForm : Form
         Font = Theme.Body;
         MinimumSize = new Size(900, 600);
         ClientSize = new Size(_settings.WindowWidth, _settings.WindowHeight);
+        // Opens filling the screen (maximised, not fullscreen); the size above is the one it restores to.
+        WindowState = FormWindowState.Maximized;
         StartPosition = FormStartPosition.CenterScreen;
         KeyPreview = true;
         TopMost = _settings.AlwaysOnTop;
@@ -94,10 +126,8 @@ public sealed class MainForm : Form
         _panel.Owner = this;
         _scrim.Owner = this;
         foreach (var overlay in Overlays) overlay.Owner = this;
+        _menuHint.VisibleChanged += (_, _) => { if (IsHandleCreated) LayoutOverlays(); };   // the update notice moves up when it goes
         _scrim.Clicked += (_, _) => SetMenuOpen(false);
-
-        _menuOpen = _settings.PanelOpen;
-        _opacity = _opacityTarget = _menuOpen ? 1 : 0;
 
         WirePanel();
         WireEngine();
@@ -112,27 +142,15 @@ public sealed class MainForm : Form
         _autosave.Tick += (_, _) => { _autosave.Stop(); SaveSettings(); };
         _reconnect.Tick += async (_, _) => await TryReconnect();
 
+        // The app opens on the picture, never on the menu: a new version reminds how to open it instead.
         LayoutOverlays();
-        if (_menuOpen)
-        {
-            _scrim.Opacity = ScrimForm.MaxOpacity;
-            _panel.Opacity = 1;
-            _scrim.Show();
-            // Show() has to run before ShowPage(): ShowPage can reload the captures list, which
-            // fetches thumbnails on a background thread and marshals each one back via
-            // BeginInvoke - that fails while the panel's window handle does not exist yet.
-            _panel.Show();
-            _panel.ShowPage(Page.Source);
-            _panel.BringToFront();
-            _panel.Activate();
-        }
 
         _video.MouseMove += (_, _) => NoteMouseActivity();
         _video.MouseDoubleClick += (_, _) => ToggleFullscreen();
         _video.MouseDown += (_, _) => { if (_menuOpen) SetMenuOpen(false); };
     }
 
-    private Overlay[] Overlays => new Overlay[] { _volumeOverlay, _toast, _stats, _recordLight, _captureToast };
+    private Overlay[] Overlays => new Overlay[] { _volumeOverlay, _toast, _stats, _recordLight, _captureToast, _menuHint, _updateNotice };
 
     /// <summary>
     /// Lets the panel and the backdrop - each its own top-level window - forward keystrokes
@@ -172,7 +190,11 @@ public sealed class MainForm : Form
         // Nudging the buffer spinner would otherwise restart WASAPI on every click.
         _panel.AudioSelectionChanged += (_, _) => { _audioDebounce.Stop(); _audioDebounce.Start(); };
         _panel.PictureChanged += (_, _) => _engine.SetPicture(_settings.ToPicture());
-        _panel.FrameGenChanged += (_, _) => _engine.SetFrameGen(_settings.FrameGen);
+        _panel.FrameGenChanged += (_, _) =>
+        {
+            if (_frameGenRate > 0) _settings.FrameGenByRate[_frameGenRate] = _settings.FrameGen.Clone();
+            _engine.SetFrameGen(_settings.FrameGen);
+        };
         _panel.RecordingSettingsChanged += (_, _) => ApplyRecordSettings();
         _panel.DiagnosticsClicked += async (_, _) => await SaveDiagnostics();
         _panel.AdapterChanged += async (_, _) => await SwitchAdapter();
@@ -191,7 +213,7 @@ public sealed class MainForm : Form
             _volumeOverlay.Show(_settings.Volume, _engine.Audio.Muted);
         };
         // Device, delay and monitoring need the graph rebuilt; gain and mute do not.
-        _panel.MicSettingsChanged += (_, _) => { _audioDebounce.Stop(); _audioDebounce.Start(); };
+        _panel.MicSettingsChanged += (_, _) => { _audioDebounce.Stop(); _audioDebounce.Start(); ApplyRecordSettings(); };
         _panel.MicLevelChanged += (_, _) =>
         {
             _engine.Audio.MicVolume = _settings.MicVolume;
@@ -223,17 +245,36 @@ public sealed class MainForm : Form
 
     private void WireEngine()
     {
-        _engine.Status += (_, message) => Ui(() =>
-        {
-            // "Saved <path>" is what the engine raises when a recording, replay or screenshot
-            // lands, and each of those is announced by the thumbnail card instead.
-            if (!message.StartsWith("Saved ", StringComparison.Ordinal)) _toast.Show(message, false);
-        });
+        _engine.Status += (_, message) => Ui(() => _toast.Show(message, false));
         _engine.Failed += (_, message) => Ui(() => _toast.Show(message, true));
         _engine.Stats += (_, stats) => Ui(() => UpdateStats(stats));
-        _engine.SourceFormatChanged += (_, _) => Ui(() => _video.ShowPlaceholder = false);
+        _engine.SourceFormatChanged += (_, _) => Ui(() =>
+        {
+            _video.ShowPlaceholder = false;
+            MatchFrameGenToRate(_engine.SourceFps);
+        });
         _engine.RecordingChanged += (_, e) => Ui(() => OnRecordingChanged(e));
         _engine.StreamLost += (_, _) => Ui(OnStreamLost);
+    }
+
+    // The source rate whose frame generation choice is live (see AppSettings.FrameGenByRate); 0 before the first start.
+    private int _frameGenRate;
+
+    /// <summary>Brings back the frame generation choice last used at this source rate.</summary>
+    private void MatchFrameGenToRate(double fps)
+    {
+        int rate = (int)Math.Round(fps);
+        if (rate <= 0 || rate == _frameGenRate) return;
+        _frameGenRate = rate;
+        if (!_settings.FrameGenByRate.TryGetValue(rate, out var saved))
+        {
+            // First time at this rate: it starts from the current choice.
+            _settings.FrameGenByRate[rate] = _settings.FrameGen.Clone();
+            return;
+        }
+        _settings.FrameGen = saved.Clone();
+        _panel.ReloadFromSettings();
+        _engine.SetFrameGen(_settings.FrameGen);
     }
 
     private void ApplyAllSettings()
@@ -307,9 +348,10 @@ public sealed class MainForm : Form
         await RefreshDevices();
         RefreshAudioDevices();
         _loading = false;
+        BeginInvoke(GreetNewVersion);
         // Deferred to here rather than the constructor: RegisterHotKey needs a real window.
         ApplyGlobalShortcuts();
-        if (!UpdateChecker.IsStoreInstall) _ = CheckForUpdates();
+        _ = CheckForUpdates();
 
         if (_settings.AutoStart && _panel.SelectedDevice is { SymbolicLink.Length: > 0 } && _panel.SelectedFormat is not null)
             await ToggleStreaming(userAction: false);
@@ -329,15 +371,30 @@ public sealed class MainForm : Form
     /// </summary>
     private async Task CheckForUpdates()
     {
-        var result = await UpdateChecker.CheckAsync();
-        if (IsDisposed) return;
-        _panel.ShowUpdateStatus(result);
-        if (!result.UpdateAvailable || result.Latest is null) return;
-        string latest = UpdateChecker.Format(result.Latest);
-        if (_settings.NotifiedUpdate == latest) return;
-        _settings.NotifiedUpdate = latest;
-        _autosave.Start();
-        _toast.Show(Tr("Ripsaw Studio {0} is available. Download it from About.", latest), false);
+        string? message = null;
+        if (UpdateChecker.IsStoreInstall)
+        {
+            if (await UpdateChecker.StoreUpdateAvailableAsync()) message = Tr("An update for Ripsaw Studio is available in the Microsoft Store.");
+        }
+        else
+        {
+            var result = await UpdateChecker.CheckAsync();
+            if (IsDisposed) return;
+            _panel.ShowUpdateStatus(result);
+            if (result.UpdateAvailable && result.Latest is not null)
+                message = Tr("Ripsaw Studio {0} is available. Download it from About.", UpdateChecker.Format(result.Latest));
+        }
+        if (IsDisposed || message is null) return;
+        _updateMessage = message;
+        ShowUpdateNotice();
+    }
+
+    /// <summary>The update notice, top left, until the menu opens; it waits while the what's-new window is up.</summary>
+    private void ShowUpdateNotice()
+    {
+        if (_updateMessage is null || _menuOpen || _greeting) return;
+        _updateNotice.Show(_updateMessage, false, stay: true);
+        LayoutOverlays();
     }
 
     protected override void OnResize(EventArgs e)
@@ -364,7 +421,6 @@ public sealed class MainForm : Form
             _settings.WindowWidth = ClientSize.Width;
             _settings.WindowHeight = ClientSize.Height;
         }
-        _settings.PanelOpen = _menuOpen;
         _settings.Muted = _engine.Audio.Muted;
         _settings.MicMuted = _engine.Audio.MicMuted;
         SaveSettings();
@@ -412,6 +468,9 @@ public sealed class MainForm : Form
         else if (_builtWidth != panelWidth) { _relayout.Stop(); _relayout.Start(); }
 
         _captureToast.SetAnchor(PointToScreen(new Point(16, 16)));
+        _menuHint.Location = PointToScreen(new Point(16, 16));
+        _updateNotice.MaxWidth = _toast.MaxWidth;
+        _updateNotice.Location = PointToScreen(new Point(16, _menuHint.Visible ? 16 + _menuHint.Height + 8 : 16));
         _volumeOverlay.Location = PointToScreen(new Point((w - _volumeOverlay.Width) / 2, h - _volumeOverlay.Height - 28));
         _toast.MaxWidth = Math.Clamp(w - 32, 160, 620);
         _toast.Location = PointToScreen(new Point(16, h - _toast.Height - 16));
@@ -426,6 +485,30 @@ public sealed class MainForm : Form
         _panel.Build();
     }
 
+    private bool _menuBeforeClip;
+
+    /// <summary>
+    /// After an update: a reminder of the key that opens the menu, dimmed while the what's-new
+    /// window is up, then shown in full for a few seconds.
+    /// </summary>
+    private void GreetNewVersion()
+    {
+        if (!WhatsNewForm.IsNew(_settings)) return;
+        string key = ShortcutCatalog.Describe(_shortcuts.Get(ShortcutAction.TogglePanel, ShortcutSlot.Primary));
+        // The game dims behind the window as it does behind the menu.
+        _greeting = true;
+        ShowCursorIfHidden();
+        LayoutOverlays();
+        if (!_scrim.Visible) { _scrim.Opacity = 0; _scrim.Show(); }
+        _fade.Start();
+        _menuHint.Show(key, dimmed: true);
+        try { WhatsNewForm.ShowIfNew(this, _settings, () => _autosave.Start()); }
+        // The mouse was busy in that window: the cursor's idle time starts now, not before it opened.
+        finally { _greeting = false; _lastMouseMove = DateTime.UtcNow; _fade.Start(); }
+        ShowUpdateNotice();
+        if (!_menuOpen) _menuHint.Show(key, dimmed: false);
+    }
+
     private void SetMenuOpen(bool open, Page? page = null)
     {
         if (_menuOpen == open)
@@ -437,6 +520,9 @@ public sealed class MainForm : Form
 
         if (open)
         {
+            _menuHint.Hide();
+            _updateNotice.Hide();
+            _updateMessage = null;
             LayoutOverlays();
             if (!_scrim.Visible) { _scrim.Opacity = 0; _scrim.Show(); }
             if (!_panel.Visible) { _panel.Opacity = 0; _panel.Show(); }
@@ -459,17 +545,22 @@ public sealed class MainForm : Form
         bool settled = Math.Abs(_opacityTarget - next) < 0.01;
         _opacity = settled ? _opacityTarget : next;
 
-        _scrim.Opacity = _opacity * ScrimForm.MaxOpacity;
+        double scrimTarget = _clipOpen || _greeting ? 1 : _opacityTarget;
+        double scrimNext = _scrimLevel + (scrimTarget - _scrimLevel) * 0.35;
+        bool scrimSettled = Math.Abs(scrimTarget - scrimNext) < 0.01;
+        _scrimLevel = scrimSettled ? scrimTarget : scrimNext;
+
+        _scrim.Opacity = _scrimLevel * ScrimForm.MaxOpacity;
         _panel.Opacity = Math.Max(_opacity, 0.001);
-        if (!settled) return;
+        if (!settled || !scrimSettled) return;
 
         _fade.Stop();
         if (_opacity <= 0)
         {
             // Take focus back before hiding, so Windows never has to guess where it goes -
             // a guess that can land on another app entirely.
-            Activate();
-            _scrim.Hide();
+            if (!ClipEditor.IsOpen && !_greeting) Activate();   // the clip or what's-new window keeps the focus it just got
+            if (_scrimLevel <= 0) _scrim.Hide();
             _panel.Hide();
         }
     }
@@ -598,6 +689,7 @@ public sealed class MainForm : Form
         {
             await _engine.StartAsync(device, format);
             _activeFormatKey = format.Key;
+            MatchFrameGenToRate(_engine.SourceFps);
             _video.ShowPlaceholder = false;
             _panel.SetStreaming(true);
             RestartAudio();
@@ -742,6 +834,18 @@ public sealed class MainForm : Form
             : Tr("No microphone is mixed in. Turn it on under Recording > Audio."), !_settings.MicEnabled);
     }
 
+    private void ToggleFrameGen()
+    {
+        // Keeps the method and multiplier last chosen in the panel; only on/off changes.
+        _settings.FrameGen.Enabled = !_settings.FrameGen.Enabled;
+        if (_frameGenRate > 0) _settings.FrameGenByRate[_frameGenRate] = _settings.FrameGen.Clone();
+        _engine.SetFrameGen(_settings.FrameGen);
+        _panel.ReloadFromSettings();
+        _autosave.Start();
+        // Turning on is announced by the engine once it knows the method and multiplier really running.
+        if (!_settings.FrameGen.Enabled) _toast.Show(Tr("Frame generation off"), false);
+    }
+
     private void ToggleMute()
     {
         _engine.Audio.Muted = !_engine.Audio.Muted;
@@ -850,7 +954,7 @@ public sealed class MainForm : Form
         try
         {
             Directory.CreateDirectory(target);
-            System.Diagnostics.Process.Start("explorer.exe", target);
+            System.Diagnostics.Process.Start("explorer.exe", target)?.Dispose();
         }
         catch (Exception ex) { _toast.Show(Tr("Could not open the folder: {0}", ex.Message), true); }
     }
@@ -955,7 +1059,7 @@ public sealed class MainForm : Form
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
             await File.WriteAllTextAsync(path, report);
             _toast.Show(Tr("Saved {0}", path), false);
-            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(path) { UseShellExecute = true });
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(path) { UseShellExecute = true })?.Dispose();
         }
         catch (Exception ex)
         {
@@ -976,7 +1080,7 @@ public sealed class MainForm : Form
             string folder = Path.Combine(Path.GetTempPath(), "RipsawStudio", "encoder-test");
             string report = await Task.Run(() => EncoderSelfTest.Run(folder));
             _toast.Show(Tr("Encoder test finished"), false);
-            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(report) { UseShellExecute = true });
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(report) { UseShellExecute = true })?.Dispose();
         }
         catch (Exception ex)
         {
@@ -991,7 +1095,7 @@ public sealed class MainForm : Form
             _toast.Show(Tr("Collecting a report..."), false);
             string path = await Diagnostics.WriteAsync(_engine, _settings);
             _toast.Show(Tr("Saved {0}", path), false);
-            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(path) { UseShellExecute = true });
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(path) { UseShellExecute = true })?.Dispose();
         }
         catch (Exception ex)
         {
@@ -1106,7 +1210,8 @@ public sealed class MainForm : Form
 
     private void CursorTick(object? sender, EventArgs e)
     {
-        if (_cursorHidden || _menuOpen) return;
+        // A clip or what's-new window covers the preview, and its mouse moves never reach here.
+        if (_cursorHidden || _menuOpen || _clipOpen || _greeting) return;
         if ((DateTime.UtcNow - _lastMouseMove).TotalSeconds < 2.5) return;
         if (!_video.ClientRectangle.Contains(_video.PointToClient(Cursor.Position))) return;
         Cursor.Hide();
@@ -1174,6 +1279,7 @@ public sealed class MainForm : Form
             case ShortcutAction.VolumeDown: NudgeVolume(-0.05f); return true;
             case ShortcutAction.Mute: ToggleMute(); return true;
             case ShortcutAction.NextProfile: _ = NextProfile(); return true;
+            case ShortcutAction.FrameGenToggle: ToggleFrameGen(); return true;
             default: return false;
         }
     }

@@ -32,6 +32,7 @@ internal sealed class FrameGenPipeline : IDisposable
     private readonly IFrameGenerator _generator;
     private readonly int _width, _height, _multiplier;
     private readonly long _sourceInterval;
+    private readonly double _sourceFps;
 
     /// <summary>One picture on the timeline, real or generated.</summary>
     private sealed class Output
@@ -61,7 +62,14 @@ internal sealed class FrameGenPipeline : IDisposable
 
     private VideoFrame? _last;
     private long _lastTime = -1;
-    private long _lastEncoded = long.MinValue;
+    // Newest captured frame whose repeat check is settled (see DrainEncode).
+    private long _settled = long.MinValue / 2;
+
+    // The encoders get a constant rate (editors handle variable frame rates badly): a grid of
+    // _encodeMultiplier frames per source frame, each slot filled with the timeline frame nearest it.
+    private int _encodeMultiplier;
+    private Output? _held;
+    private long _gridStart = long.MinValue, _gridCount;
 
     /// <summary>A generation in flight; <see cref="DoneAt"/> is stamped from a pool thread.</summary>
     private sealed class Job(ulong ticket, long submitted, double leadMs, VideoFrame[] held) : IDisposable
@@ -145,7 +153,9 @@ internal sealed class FrameGenPipeline : IDisposable
         _width = width;
         _height = height;
         _multiplier = multiplier;
-        _sourceInterval = (long)(10_000_000 / Math.Max(1, sourceFps));
+        _encodeMultiplier = multiplier;
+        _sourceFps = Math.Max(1, sourceFps);
+        _sourceInterval = (long)(10_000_000 / _sourceFps);
         _pairMs = 1000 / Math.Max(1, sourceFps);
 
         var device = presenter.Device;
@@ -189,8 +199,35 @@ internal sealed class FrameGenPipeline : IDisposable
         {
             if (_encoding == value) return;
             _encoding = value;
-            if (!value) while (_encode.Count > 0) Release(_encode.Dequeue().Frame);
+            if (!value)
+            {
+                while (_encode.Count > 0) Release(_encode.Dequeue().Frame);
+                ResetGrid();
+            }
         }
+    }
+
+    /// <summary>
+    /// Frames the encoders get per source frame, 1 to <see cref="Multiplier"/>: fewer than the
+    /// preview shows when recordings are capped (60 fps for editing software).
+    /// </summary>
+    public int EncodeMultiplier
+    {
+        get => _encodeMultiplier;
+        set
+        {
+            value = Math.Clamp(value, 1, _multiplier);
+            if (_encodeMultiplier == value) return;
+            _encodeMultiplier = value;
+            ResetGrid();
+        }
+    }
+
+    private void ResetGrid()
+    {
+        if (_held is not null) Release(_held.Frame);
+        _held = null;
+        _gridStart = long.MinValue;
     }
 
     private VideoFrame? Acquire()
@@ -350,6 +387,7 @@ internal sealed class FrameGenPipeline : IDisposable
             finally { context.Unmap(staging, 0); }
 
             _checks.Dequeue();
+            _settled = Math.Max(_settled, check.Time);
             if (repeat) Interlocked.Increment(ref Repeats);
             else AddUnique(check.Frame, check.Time, check.Pushed, check.LagMs);
             Release(check.Frame);
@@ -651,26 +689,50 @@ internal sealed class FrameGenPipeline : IDisposable
     public long? NextCheckDue => _checks.Count > 0 ? _checks.Peek().Time + (_checkFence is null ? 10_000 : 50_000) : null;
 
     /// <summary>
-    /// Hands every frame the encoder can have now, in order, with its time and duration.
-    /// A generated frame holds back everything after it until it is finished.
+    /// Hands the encoder every slot of its constant-rate grid that can be settled now, in order,
+    /// with its time and duration. Each slot gets the newest timeline frame no later than half a
+    /// slot past it: the matching generated frame when the multipliers line up, the nearest one
+    /// otherwise, and the real frame again while generation is paused or a pair was skipped, so the
+    /// file never loses its rate. A generated frame holds back everything after it until it is finished.
     /// </summary>
     public void DrainEncode(Action<VideoFrame, long, long> write)
     {
-        long outputInterval = (long)(_pairMs * 10_000 / _multiplier);
-        while (_encode.Count > 0)
+        double interval = 10_000_000.0 / (_sourceFps * _encodeMultiplier);
+        long half = (long)(interval / 2);
+        // Every frame still to come lies after this: the next pair's frames come after the last
+        // real one, and a pair never spans 3 source frames, so they come less than 3 source frames
+        // before the next captured frame, which comes after every frame already settled.
+        long horizon = Math.Max(_lastTime, _settled - 3 * _sourceInterval);
+        while (true)
         {
-            var o = _encode.Peek();
-            if (o.Ticket != 0 && !_generator.IsDone(o.Ticket)) break;
-            _encode.Dequeue();
-            if (o.Ticket != 0) _generator.BeforeRead(o.Ticket);
-            // Two captured frames can arrive in the same instant; a sink writer wants every
-            // time to move forward.
-            long time = Math.Max(o.Time, _lastEncoded + 1);
-            _lastEncoded = time;
-            try { write(o.Frame, time, outputInterval); }
-            finally { Release(o.Frame); }
+            if (_encode.Count > 0)
+            {
+                var o = _encode.Peek();
+                // A first frame, or one after a long gap (the source stalled): the grid starts on it
+                // rather than filling seconds of nothing with copies in one go.
+                if (_gridStart == long.MinValue || o.Time - Slot(interval) > 10_000_000)
+                {
+                    _gridStart = o.Time;
+                    _gridCount = 0;
+                }
+                if (o.Time <= Slot(interval) + half)
+                {
+                    if (o.Ticket != 0 && !_generator.IsDone(o.Ticket)) return;
+                    _encode.Dequeue();
+                    if (o.Ticket != 0) _generator.BeforeRead(o.Ticket);
+                    if (_held is not null) Release(_held.Frame);
+                    _held = o;   // keeps the queue's reference
+                    continue;
+                }
+            }
+            else if (_held is null || Slot(interval) + half >= horizon) return;
+            // The slot is settled: nothing nearer it can come any more.
+            write(_held!.Frame, Slot(interval), (long)interval);
+            _gridCount++;
         }
     }
+
+    private long Slot(double interval) => _gridStart + (long)Math.Round(_gridCount * interval);
 
     public void Dispose()
     {

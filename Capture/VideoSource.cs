@@ -123,7 +123,7 @@ internal sealed class VideoSource : IDisposable
         var reader = _reader ?? throw new ObjectDisposedException(nameof(VideoSource));
 
         MfHelpers.Check(reader.GetNativeMediaType(Mf.FIRST_VIDEO_STREAM, (uint)format.TypeIndex, out var native), "GetNativeMediaType");
-        if (native is null) throw new InvalidOperationException("Device stopped advertising that format.");
+        if (native is null) throw new InvalidOperationException(Tr("Device stopped advertising that format."));
         try
         {
             MfHelpers.Check(reader.SetCurrentMediaType(Mf.FIRST_VIDEO_STREAM, IntPtr.Zero, native), "SetCurrentMediaType(native)");
@@ -148,9 +148,9 @@ internal sealed class VideoSource : IDisposable
             }
         }
 
-        throw new InvalidOperationException(
-            $"The device offers {Mf.DescribeSubtype(format.Subtype)} at {format.Width}x{format.Height}, but Windows " +
-            "could not convert it to a displayable format. Pick a different format for this resolution.");
+        throw new InvalidOperationException(Tr(
+            "The device offers {0} at {1}x{2}, but Windows could not convert it to a displayable format. Pick a different format for this resolution.",
+            Mf.DescribeSubtype(format.Subtype), format.Width, format.Height));
     }
 
     private static IEnumerable<Guid> CandidateOutputs(Guid preferred)

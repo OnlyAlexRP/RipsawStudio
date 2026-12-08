@@ -50,7 +50,7 @@ public static class DeviceEnumerator
                     var activate = (IMFActivate)Marshal.GetObjectForIUnknown(pUnk);
                     try
                     {
-                        string name = MfHelpers.GetString(activate, Mf.MF_DEVSOURCE_ATTRIBUTE_FRIENDLY_NAME) ?? "Unknown device";
+                        string name = MfHelpers.GetString(activate, Mf.MF_DEVSOURCE_ATTRIBUTE_FRIENDLY_NAME) ?? Tr("Unknown device");
                         string link = MfHelpers.GetString(activate, Mf.MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_SYMBOLIC_LINK) ?? "";
                         if (link.Length > 0) result.Add(new VideoDeviceInfo(name, link));
                     }
