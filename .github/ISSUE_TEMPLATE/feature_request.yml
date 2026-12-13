@@ -1,0 +1,25 @@
+name: Feature request
+description: Suggest something Ripsaw Studio should do
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Ripsaw Studio has one job: getting a capture card's feed on screen and into a file, as directly as possible. Streaming is out of scope on purpose, OBS does it better and the two work together.
+  - type: textarea
+    id: problem
+    attributes:
+      label: The problem
+      description: What you are trying to do today, and what gets in the way. Describe the situation rather than the solution.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What you would like
+      description: Your idea of the fix, if you have one.
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: What you do instead today
+      description: Another app, a manual step, or nothing at all.

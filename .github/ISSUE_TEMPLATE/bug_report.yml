@@ -1,0 +1,57 @@
+name: Bug report
+description: Something in Ripsaw Studio does not work as it should
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Before anything else: open **Settings > Save a report** in the app. It writes `diagnostics.txt` to `%APPDATA%\RipsawStudio` with your card, formats, encoders, GPU and the last crash log. Attaching it answers half the questions below on its own.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happens
+      description: What you did, what you expected, what you got instead.
+      placeholder: |
+        1. Opened the app with the card already plugged in
+        2. Started recording in HEVC on NVENC
+        3. The preview froze after about ten seconds
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Ripsaw Studio version
+      description: Shown in About. Say whether it is the download build or the Microsoft Store build.
+      placeholder: "1.8, download build"
+    validations:
+      required: true
+  - type: input
+    id: card
+    attributes:
+      label: Capture card and format
+      description: The exact model, plus the resolution, frame rate and format you are using (NV12, YUY2 or MJPG).
+      placeholder: "Razer Ripsaw HD, 1920x1080 60 FPS, YUY2"
+    validations:
+      required: true
+  - type: input
+    id: pc
+    attributes:
+      label: PC
+      description: Windows version, CPU, graphics card, and the encoder selected if the bug is about recording.
+      placeholder: "Windows 11 24H2, Ryzen 5 5600X, RTX 3070 Ti, NVENC"
+    validations:
+      required: true
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Diagnostics report
+      description: Paste the contents of `diagnostics.txt`, or drag the file into this field.
+      render: text
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checks
+      options:
+        - label: I am on the latest release
+          required: true
+        - label: The same thing happens with frame generation turned off (skip if the bug is about frame generation)
