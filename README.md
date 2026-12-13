@@ -86,6 +86,12 @@ For the lowest latency: leave VSync off, prefer an uncompressed format (NV12 or 
 * A capture card Windows already recognises, which covers practically every USB and PCIe card sold today.
 * For frame generation: a DirectX 12 graphics card; an NVIDIA RTX 40 or 50 card for NVIDIA's method.
 
+## Licence
+
+Ripsaw Studio is open source under the [Apache License 2.0](LICENSE). Use it, change it, ship it, commercially or not, as long as you keep the licence and the notice of what you changed. The name "Ripsaw Studio" and the logo are not covered by it.
+
+That licence covers the code in this repository. It does not cover the two components shipped in the `FrameGen` folder, which stay under their own terms: the AMD FidelityFX SDK (MIT, licence next to the DLL) and the NVIDIA Video Effects runtime (NVIDIA's licence agreements, in `FrameGen\VFG\licenses`).
+
 ## Links
 
 * Releases: https://github.com/OnlyAlexRP/RipsawStudio/releases
