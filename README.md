@@ -90,6 +90,12 @@ For the lowest latency: leave VSync off, prefer an uncompressed format (NV12 or 
 
 The [Issues tab on GitHub](https://github.com/OnlyAlexRP/RipsawStudio/issues/new/choose) is the best way, and the only one that is actually tracked: a bug reported there is read, answered and fixed in a release, while a comment left anywhere else gets lost. Pick **Bug report**, which asks for the few things that matter, and attach the file written by **Settings > Save a report**: it carries your card, formats, encoders, graphics card and the last crash log, and usually answers the questions before they are asked.
 
+## Licence
+
+Ripsaw Studio is open source under the [Apache License 2.0](LICENSE). Use it, change it, ship it, commercially or not, as long as you keep the licence and the notice of what you changed. The name "Ripsaw Studio" and the logo are not covered by it.
+
+That licence covers the code in this repository. It does not cover the two components shipped in the `FrameGen` folder, which stay under their own terms: the AMD FidelityFX SDK (MIT, licence next to the DLL) and the NVIDIA Video Effects runtime (NVIDIA's licence agreements, in `FrameGen\VFG\licenses`).
+
 ## Links
 
 * Report a problem: https://github.com/OnlyAlexRP/RipsawStudio/issues/new/choose
