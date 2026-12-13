@@ -15,6 +15,6 @@ This applies to issues, pull requests, discussions and commit messages in this r
 
 ## Enforcement
 
-Report a problem by opening an issue, or privately through the repository's [Security tab](https://github.com/OnlyAlexRP/RipsawStudio/security) if it should not be public. Reports are handled by the maintainer.
+Report a problem by opening an issue, which the maintainer reads. If it should not be public, GitHub's own [report abuse](https://github.com/contact/report-abuse) form reaches GitHub's staff, who can act on accounts. The repository's Security tab is for vulnerabilities only, not for conduct.
 
 Depending on what happened, the answer is a warning, deleted comments, or being blocked from the repository. There is no appeal process beyond asking once, in a civil message.

@@ -92,9 +92,11 @@ The [Issues tab on GitHub](https://github.com/OnlyAlexRP/RipsawStudio/issues/new
 
 ## Licence
 
-Ripsaw Studio is open source under the [Apache License 2.0](LICENSE). Use it, change it, ship it, commercially or not, as long as you keep the licence and the notice of what you changed. The name "Ripsaw Studio" and the logo are not covered by it.
+The code in this repository is open source under the [Apache License 2.0](LICENSE). Use it, change it, ship it, commercially or not, as long as you keep the licence and state what you changed.
 
-That licence covers the code in this repository. It does not cover the two components shipped in the `FrameGen` folder, which stay under their own terms: the AMD FidelityFX SDK (MIT, licence next to the DLL) and the NVIDIA Video Effects runtime (NVIDIA's licence agreements, in `FrameGen\VFG\licenses`).
+It does not cover everything in a build. The libraries Ripsaw Studio ships next to its executable keep their own terms, listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md): NAudio, Vortice.Windows, SharpGen.Runtime and the AMD FidelityFX SDK are MIT, whose notice has to travel with any copy you distribute, and the NVIDIA Video Effects runtime in `FrameGen\VFG` follows NVIDIA's own agreements, which apply to you as soon as you redistribute it.
+
+The name "Ripsaw Studio" and the logo are not licensed with the code. A fork is welcome, under another name and another logo, so nobody ends up installing a modified build thinking it is this one.
 
 ## Links
 

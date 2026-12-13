@@ -16,6 +16,8 @@ Use the feature request template. Ripsaw Studio has one job: getting a capture c
 
 You need the **.NET 8 SDK** and Windows. The project is x64 only.
 
+**Install Git LFS before cloning.** The DLLs in `FrameGen` are stored with Git LFS, so without it you get 130-byte pointer files instead: the build still succeeds, then NVIDIA and FSR frame generation fail at runtime. The **Download ZIP** button has the same problem, so clone the repository rather than downloading it.
+
 ```
 dotnet build -c Release
 ```
